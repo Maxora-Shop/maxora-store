@@ -450,6 +450,8 @@ async function hasRequestAdminPermission(
     permission = method === "GET" ? "orders.read"
       : method === "PUT" ? "orders.update"
       : method === "DELETE" ? "orders.delete" : "";
+  } else if (path === "/api/admin/settings" && ["GET", "PUT"].includes(method)) {
+    permission = "settings.manage";
   } else if (/^\/api\/admin\/(categories|subcategories|brands|product-types|child-categories)(?:\/.*)?$/.test(path)) {
     permission = "taxonomy.manage";
   }
@@ -627,6 +629,186 @@ export default {
     }
 
     try {
+      // SETTINGS_D1_API_V1: D1 is the only persistence source for store settings.
+      if (
+        request.method === "GET" &&
+        (url.pathname === "/api/settings" || url.pathname === "/api/admin/settings")
+      ) {
+        const isAdminSettings = url.pathname === "/api/admin/settings";
+
+        if (isAdminSettings && !await hasRequestAdminPermission(request, env)) {
+          return json({ success: false, error: "Unauthorized" }, 401, origin);
+        }
+
+        const rows = await env.DB.prepare(
+          "SELECT setting_key, value_json FROM store_settings ORDER BY setting_key"
+        ).all<{ setting_key: string; value_json: string }>();
+
+        const allSettings: Record<string, unknown> = {};
+        for (const row of rows.results || []) {
+          if (row.setting_key === "admin_password") continue;
+          try {
+            allSettings[row.setting_key] = JSON.parse(row.value_json);
+          } catch {
+            allSettings[row.setting_key] = row.value_json;
+          }
+        }
+
+        const publicKeys = new Set([
+          "store_name", "store_tagline",
+          "delivery_inside_dhaka", "delivery_sub_dhaka", "delivery_outside_dhaka",
+          "free_delivery_enabled", "free_delivery_threshold", "currency",
+          "phone", "email", "address", "whatsapp",
+          "facebook", "instagram", "youtube", "tiktok",
+          "logo_url", "favicon_url",
+          "hero_title", "hero_subtitle", "promo_text", "footer_text",
+          "hero_banners", "banner_slide_speed",
+          "meta_pixel_id", "google_tag_id", "google_ads_id", "tiktok_pixel_id",
+          "site_meta_title", "site_meta_description", "site_meta_keywords", "canonical_url",
+          "custom_head_code", "custom_body_code", "custom_product_types",
+          "ai_assistant_enabled", "ai_welcome_message", "ai_whatsapp_number",
+          "ai_suggested_questions", "ai_faqs", "ai_custom_commands",
+          "live_sales_popup_enabled", "live_sales_popup_interval",
+          "trust_badge_1_title", "trust_badge_1_subtitle",
+          "trust_badge_2_title", "trust_badge_2_subtitle",
+          "trust_badge_3_title", "trust_badge_3_subtitle",
+          "trust_badge_4_title", "trust_badge_4_subtitle",
+          "hero_promo_card_1_badge", "hero_promo_card_1_title", "hero_promo_card_1_subtitle",
+          "hero_promo_card_2_badge", "hero_promo_card_2_title", "hero_promo_card_2_subtitle",
+          "hero_promo_card_3_badge", "hero_promo_card_3_title", "hero_promo_card_3_subtitle",
+          "footer_about", "support_hours", "footer_badge_1", "footer_badge_2",
+          "faq_content", "return_policy_content", "privacy_policy_content", "terms_policy_content",
+          "footer_we_accept_text", "footer_ssl_text", "footer_cod_text",
+          "show_nagad_badge", "show_bkash_badge",
+          "courier_default", "courier_custom_list",
+          "manual_bkash_enabled", "manual_bkash_number", "manual_bkash_type",
+          "manual_bkash_instructions", "manual_nagad_enabled", "manual_nagad_number",
+          "manual_nagad_type", "manual_nagad_instructions",
+          "manual_bank_enabled", "manual_bank_name", "manual_bank_account_name",
+          "manual_bank_account_number", "manual_bank_branch", "manual_bank_routing",
+          "manual_bank_instructions", "updated_at"
+        ]);
+
+        const settings = isAdminSettings
+          ? allSettings
+          : Object.fromEntries(
+              Object.entries(allSettings).filter(([key]) => publicKeys.has(key))
+            );
+
+        return json({ success: true, settings }, 200, origin);
+      }
+
+      if (request.method === "PUT" && url.pathname === "/api/admin/settings") {
+        if (!await hasRequestAdminPermission(request, env)) {
+          return json({ success: false, error: "Unauthorized" }, 401, origin);
+        }
+
+        const contentLength = Number(request.headers.get("Content-Length") || 0);
+        if (contentLength > 262144) {
+          return json({ success: false, error: "Settings payload too large" }, 413, origin);
+        }
+
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return json({ success: false, error: "Invalid JSON body" }, 400, origin);
+        }
+
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return json({ success: false, error: "Settings must be an object" }, 400, origin);
+        }
+
+        const entries = Object.entries(body).filter(([key]) => key !== "updated_at");
+        if (entries.length === 0 || entries.length > 100) {
+          return json({ success: false, error: "No valid settings supplied or too many fields" }, 400, origin);
+        }
+
+        const now = new Date().toISOString();
+        const prepared: Array<{ key: string; value: string }> = [];
+
+        for (const [key, value] of entries) {
+          if (
+            !/^[a-z][a-z0-9_]{0,63}$/.test(key) ||
+            key === "admin_password" ||
+            key === "__proto__" ||
+            value === undefined
+          ) {
+            return json({ success: false, error: `Invalid or prohibited setting: ${key}` }, 400, origin);
+          }
+
+          let encoded: string;
+          try {
+            encoded = JSON.stringify(value);
+          } catch {
+            return json({ success: false, error: `Setting cannot be serialized: ${key}` }, 400, origin);
+          }
+
+          if (encoded === undefined || encoded.length > 65536) {
+            return json({ success: false, error: `Invalid or oversized setting: ${key}` }, 400, origin);
+          }
+
+          prepared.push({ key, value: encoded });
+        }
+
+        prepared.push({ key: "updated_at", value: JSON.stringify(now) });
+
+        try {
+          const statements = prepared.map((item) =>
+            env.DB.prepare(`
+              INSERT INTO store_settings (setting_key, value_json, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(setting_key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            `).bind(item.key, item.value, now)
+          );
+
+          const results = await env.DB.batch(statements);
+          if (results.some((result) => result.success === false)) {
+            throw new Error("One or more D1 statements failed");
+          }
+
+          const savedRows = await env.DB.prepare(
+            `SELECT setting_key, value_json FROM store_settings
+             WHERE setting_key IN (${prepared.map(() => "?").join(",")})`
+          ).bind(...prepared.map((item) => item.key))
+            .all<{ setting_key: string; value_json: string }>();
+
+          const saved = new Map(
+            (savedRows.results || []).map((row) => [row.setting_key, row.value_json])
+          );
+
+          for (const item of prepared) {
+            if (saved.get(item.key) !== item.value) {
+              throw new Error(`D1 read-back verification failed for ${item.key}`);
+            }
+          }
+
+          const allRows = await env.DB.prepare(
+            "SELECT setting_key, value_json FROM store_settings ORDER BY setting_key"
+          ).all<{ setting_key: string; value_json: string }>();
+
+          const settings: Record<string, unknown> = {};
+          for (const row of allRows.results || []) {
+            if (row.setting_key === "admin_password") continue;
+            try {
+              settings[row.setting_key] = JSON.parse(row.value_json);
+            } catch {
+              settings[row.setting_key] = row.value_json;
+            }
+          }
+
+          return json({ success: true, settings }, 200, origin);
+        } catch (error) {
+          console.error("D1 settings persistence failed:", error);
+          return json({
+            success: false,
+            error: "Settings could not be confirmed in D1",
+            code: "SETTINGS_D1_WRITE_FAILED"
+          }, 500, origin);
+        }
+      }
       const authPaths = [
         "/api/admin/bootstrap",
         "/api/admin/login",
@@ -1000,7 +1182,8 @@ export default {
           "orders.update",
           "orders.delete",
           "customers.read",
-          "taxonomy.manage"
+          "taxonomy.manage",
+          "settings.manage"
         ]);
 
         const audit = (
@@ -1298,6 +1481,7 @@ export default {
 
         return json({
           success: true,
+          source: "d1",
           products: rows.slice(0, limit).map(publicProduct),
           pagination: {
             limit,
@@ -1389,7 +1573,7 @@ export default {
             return json({ error: "Product ID already exists" }, 409, origin);
           }
 
-          await env.DB.batch([
+          const results = await env.DB.batch([
             env.DB.prepare(
               `INSERT INTO products
               (id, sku, slug, name, category_id, category_slug, active,
@@ -1410,6 +1594,13 @@ export default {
               "INSERT INTO catalog_meta (id, version, updated_at) VALUES ('catalog', 2, ?) ON CONFLICT(id) DO UPDATE SET version = catalog_meta.version + 1, updated_at = excluded.updated_at"
             ).bind(new Date().toISOString())
           ]);
+          if (results.some((result) => !result.success) || (results[0]?.meta?.changes ?? 0) !== 1) {
+            return json({ success: false, error: "Product insert was not confirmed by D1" }, 500, origin);
+          }
+          const savedProduct = await env.DB.prepare("SELECT id, active, data_json FROM products WHERE id = ?").bind(product.id).first<ProductRow>();
+          if (!savedProduct || savedProduct.data_json !== product.dataJson) {
+            return json({ success: false, error: "Product insert read-back verification failed" }, 500, origin);
+          }
 
           return json({
             success: true,
@@ -1470,7 +1661,7 @@ export default {
 
           product.dataJson = JSON.stringify(product.data);
 
-          await env.DB.batch([
+          const results = await env.DB.batch([
             env.DB.prepare(
               `UPDATE products SET sku=?, slug=?, name=?, category_id=?,
                category_slug=?, active=?, status=?, selling_price=?,
@@ -1490,6 +1681,13 @@ export default {
               "INSERT INTO catalog_meta (id, version, updated_at) VALUES ('catalog', 2, ?) ON CONFLICT(id) DO UPDATE SET version = catalog_meta.version + 1, updated_at = excluded.updated_at"
             ).bind(new Date().toISOString())
           ]);
+          if (results.some((result) => !result.success) || (results[0]?.meta?.changes ?? 0) !== 1) {
+            return json({ success: false, error: "Product update was not confirmed by D1" }, 500, origin);
+          }
+          const savedProduct = await env.DB.prepare("SELECT id, active, data_json FROM products WHERE id = ?").bind(id).first<ProductRow>();
+          if (!savedProduct || savedProduct.data_json !== product.dataJson) {
+            return json({ success: false, error: "Product update read-back verification failed" }, 500, origin);
+          }
 
           return json({
             success: true,
@@ -1512,7 +1710,7 @@ export default {
 
           const now = new Date().toISOString();
 
-          await env.DB.batch([
+          const results = await env.DB.batch([
             env.DB.prepare(
               "UPDATE products SET active = 0, updated_at = ?, data_json = json_set(data_json, '$.active', false, '$.updated_at', ?) WHERE id = ?"
             ).bind(now, now, id),
@@ -1526,6 +1724,14 @@ export default {
               "INSERT INTO catalog_meta (id, version, updated_at) VALUES ('catalog', 2, ?) ON CONFLICT(id) DO UPDATE SET version = catalog_meta.version + 1, updated_at = excluded.updated_at"
             ).bind(now)
           ]);
+          if (results.some((result) => !result.success) || (results[0]?.meta?.changes ?? 0) !== 1) {
+            return json({ success: false, error: "Product delete was not confirmed by D1" }, 500, origin);
+          }
+          const savedProduct = await env.DB.prepare("SELECT id, active FROM products WHERE id = ?").bind(id).first<{ id: string; active: number }>();
+          const tombstone = await env.DB.prepare("SELECT product_id FROM deleted_products WHERE product_id = ?").bind(id).first<{ product_id: string }>();
+          if (!savedProduct || savedProduct.active !== 0 || !tombstone) {
+            return json({ success: false, error: "Product delete read-back verification failed" }, 500, origin);
+          }
 
           return json({ success: true, deleted: true, id }, 200, origin);
         }
@@ -2215,6 +2421,16 @@ export default {
           const customerName = String(body.customer_name ?? previous.customer_name ?? "");
           const customerId = `cust-${customerPhone.replace(/[^0-9]/g, "")}`;
 
+          const previousStatus = String(previous.status ?? previous.order_status ?? "Pending");
+          const previousTimeline: any[] = Array.isArray(previous.timeline) ? previous.timeline : [];
+          const timeline = previousStatus !== status
+            ? [...previousTimeline, {
+                status,
+                timestamp: now,
+                note: String(body.edit_reason || body.reason || `Status changed to ${status}`),
+                by: "Admin"
+              }]
+            : previousTimeline;
           const merged: Record<string, any> = {
             ...previous,
             ...body,
@@ -2232,6 +2448,7 @@ export default {
             total,
             total_amount: total,
             items: newItems.map(({ data_json, ...item }) => item),
+            timeline,
             stock_released: !stockShouldBeReserved,
             updated_at: now
           };
@@ -2254,7 +2471,7 @@ export default {
                  SELECT 1 FROM orders WHERE id = ? AND updated_at IS ?
                ) THEN 'admin_order_update' ELSE NULL END, ?, ?)`
             ).bind(
-              `admin_order_update:${orderId}:${existingOrder.updated_at ?? "legacy"}`,
+              `admin_order_mutation:${orderId}:${existingOrder.updated_at ?? "legacy"}`,
               orderId, existingOrder.updated_at ?? null,
               JSON.stringify({ order_id: orderId }), now
             )
@@ -2329,7 +2546,7 @@ export default {
              status=?, payment_status=?, payment_gateway=?, payment_method=?,
              transaction_id=?, subtotal=?, discount=?, delivery_charge=?,
              total=?, updated_at=?, note=?, data_json=?
-             WHERE id=?`
+             WHERE id=? AND updated_at IS ?`
           ).bind(
             customerId, customerName, customerPhone,
             merged.alt_phone ?? null, merged.email ?? null,
@@ -2338,7 +2555,8 @@ export default {
             status, paymentStatus, merged.payment_gateway ?? null,
             merged.payment_method ?? null, merged.transaction_id ?? null,
             subtotal, discount, deliveryCharge, total, now,
-            merged.note ?? null, JSON.stringify(merged), orderId
+            merged.note ?? null, JSON.stringify(merged), orderId,
+             existingOrder.updated_at ?? null
           ));
 
           // Upsert the current customer and recalculate persisted order statistics.
@@ -2439,7 +2657,19 @@ export default {
           actorAdminId = owner?.id || null;
         }
 
-        const deleteStatements: D1Statement[] = [];
+        const deleteStatements: D1Statement[] = [
+          env.DB.prepare(
+            `INSERT INTO idempotency_keys
+             (idempotency_key, operation, result_json, created_at)
+             SELECT ?, CASE WHEN EXISTS (
+               SELECT 1 FROM orders WHERE id = ? AND updated_at IS ?
+             ) THEN 'admin_order_delete' ELSE NULL END, ?, ?`
+          ).bind(
+            `admin_order_mutation:${orderId}:${existingOrder.updated_at ?? "legacy"}`,
+            orderId, existingOrder.updated_at ?? null,
+            JSON.stringify({ order_id: orderId }), now
+          )
+        ];
         if (previous.stock_released !== true) {
         for (const [productId, quantity] of quantities.entries()) {
           const movementType = "admin_delete_restore";
@@ -2475,8 +2705,8 @@ export default {
           "DELETE FROM order_items WHERE order_id = ?"
         ).bind(orderId));
         deleteStatements.push(env.DB.prepare(
-          "DELETE FROM orders WHERE id = ?"
-        ).bind(orderId));
+          "DELETE FROM orders WHERE id = ? AND updated_at IS ?"
+        ).bind(orderId, existingOrder.updated_at ?? null));
 
         if (customerId) {
           deleteStatements.push(env.DB.prepare(
@@ -2655,6 +2885,360 @@ export default {
         }, 200, origin);
       }
 
+      // Admin persistence for categories, subcategories and brands.
+      const coreTaxonomyMatch = url.pathname.match(
+        /^\/api\/admin\/(categories|subcategories|brands)(?:\/([^/]+))?$/
+      );
+
+      if (coreTaxonomyMatch) {
+        if (!["POST", "DELETE"].includes(request.method)) {
+          return json({ success: false, error: "Method not allowed" }, 405, origin);
+        }
+        if (!await hasRequestAdminPermission(request, env)) {
+          return json({ success: false, error: "Unauthorized" }, 401, origin);
+        }
+
+        const resource = coreTaxonomyMatch[1];
+        const table = resource === "categories"
+          ? "categories"
+          : resource === "subcategories" ? "subcategories" : "brands";
+        const responseKey = resource === "categories"
+          ? "category"
+          : resource === "subcategories" ? "subCategory" : "brand";
+
+        if (request.method === "POST") {
+          if (coreTaxonomyMatch[2]) {
+            return json({ success: false, error: "Invalid taxonomy route" }, 400, origin);
+          }
+
+          const body = await request.json() as Record<string, unknown>;
+          const id = String(body.id || "").trim();
+          const name = String(body.name || "").trim();
+          const slug = String(body.slug || "").trim();
+          const displayOrder = Number(body.display_order ?? 999);
+
+          if (
+            !/^[a-zA-Z0-9_-]{1,160}$/.test(id) ||
+            !name || name.length > 200 ||
+            !slug || slug.length > 200 ||
+            !Number.isFinite(displayOrder)
+          ) {
+            return json({ success: false, error: "Invalid taxonomy data" }, 400, origin);
+          }
+
+          const now = new Date().toISOString();
+          const active = body.active === false || body.active === 0 ||
+            String(body.active) === "0" ? 0 : 1;
+          const existing = await env.DB.prepare(
+            `SELECT data_json FROM ${table} WHERE id=?`
+          ).bind(id).first<{ data_json: string }>();
+
+          let existingData: Record<string, unknown> = {};
+          if (existing?.data_json) {
+            try {
+              existingData = JSON.parse(existing.data_json) as Record<string, unknown>;
+            } catch {
+              existingData = {};
+            }
+          }
+
+          const data = {
+            ...(body as Record<string, unknown>),
+            id, name, slug, active,
+            display_order: displayOrder,
+            created_at: existingData.created_at || body.created_at || now,
+            updated_at: now
+          };
+
+          let statement: D1Statement;
+
+          if (resource === "categories") {
+            statement = env.DB.prepare(`
+              INSERT INTO categories
+                (id, slug, name, active, display_order, icon, image_url,
+                 meta_title, meta_description, data_json)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                slug=excluded.slug, name=excluded.name, active=excluded.active,
+                display_order=excluded.display_order, icon=excluded.icon,
+                image_url=excluded.image_url, meta_title=excluded.meta_title,
+                meta_description=excluded.meta_description, data_json=excluded.data_json
+            `).bind(
+              id, slug, name, active, displayOrder,
+              body.icon || null, body.image_url || null,
+              body.meta_title || null, body.meta_description || null,
+              JSON.stringify(data)
+            );
+          } else if (resource === "subcategories") {
+            const categoryId = String(body.category_id || "").trim();
+            const categorySlug = String(body.category_slug || "").trim();
+            if (!categoryId || !categorySlug) {
+              return json({ success: false, error: "category_id and category_slug are required" }, 400, origin);
+            }
+
+            const parentCategory = await env.DB.prepare(
+              "SELECT id, slug, active FROM categories WHERE id=?"
+            ).bind(categoryId).first<{ id: string; slug: string; active: number }>();
+
+            if (
+              !parentCategory ||
+              parentCategory.active !== 1 ||
+              parentCategory.slug.trim().toLowerCase() !== categorySlug.toLowerCase()
+            ) {
+              return json({
+                success: false,
+                error: "Parent category not found, inactive, or category slug mismatch"
+              }, 400, origin);
+            }
+
+            statement = env.DB.prepare(`
+              INSERT INTO subcategories
+                (id, category_id, category_slug, name, slug, active, display_order,
+                 meta_title, meta_description, created_at, updated_at, data_json)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                category_id=excluded.category_id, category_slug=excluded.category_slug,
+                name=excluded.name, slug=excluded.slug, active=excluded.active,
+                display_order=excluded.display_order, meta_title=excluded.meta_title,
+                meta_description=excluded.meta_description,
+                updated_at=excluded.updated_at, data_json=excluded.data_json
+            `).bind(
+              id, categoryId, categorySlug, name, slug, active, displayOrder,
+              body.meta_title || null, body.meta_description || null,
+              data.created_at, now, JSON.stringify(data)
+            );
+          } else {
+            statement = env.DB.prepare(`
+              INSERT INTO brands
+                (id, name, slug, active, display_order, created_at, updated_at, data_json)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, slug=excluded.slug, active=excluded.active,
+                display_order=excluded.display_order,
+                updated_at=excluded.updated_at, data_json=excluded.data_json
+            `).bind(
+              id, name, slug, active, displayOrder,
+              data.created_at, now, JSON.stringify(data)
+            );
+          }
+
+          const statements: D1Statement[] = [statement];
+
+          if (resource === "categories") {
+            statements.push(env.DB.prepare(`
+              UPDATE products SET data_json=json_set(
+                data_json, '$.category', ?, '$.category_id', ?, '$.category_slug', ?
+              ), updated_at=? WHERE json_valid(data_json)=1 AND (
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.category_id'),'')))=lower(?) OR
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.category_slug'),'')))=lower(?) OR
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.category'),'')))=lower(?))
+            `).bind(name, id, slug, now, id, String(existing?.data_json ? (JSON.parse(existing.data_json) as Record<string, unknown>).slug || slug : slug), name));
+          } else if (resource === "subcategories") {
+            statements.push(env.DB.prepare(`
+              UPDATE products SET data_json=json_set(
+                data_json, '$.sub_category', ?, '$.subcategory_id', ?, '$.subcategory_slug', ?
+              ), updated_at=? WHERE json_valid(data_json)=1 AND (
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.subcategory_id'),'')))=lower(?) OR
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.subcategory_slug'),'')))=lower(?))
+            `).bind(name, id, slug, now, id, slug));
+          } else {
+            statements.push(env.DB.prepare(`
+              UPDATE products SET data_json=json_set(
+                data_json, '$.brand', ?, '$.brand_id', ?, '$.brand_slug', ?
+              ), updated_at=? WHERE json_valid(data_json)=1 AND (
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.brand_id'),'')))=lower(?) OR
+                lower(trim(coalesce(json_extract(CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,'$.brand_slug'),'')))=lower(?))
+            `).bind(name, id, slug, now, id, slug));
+          }
+
+          statements.push(env.DB.prepare(`
+            INSERT INTO catalog_meta (id, version, updated_at)
+            VALUES ('catalog', 2, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              version=catalog_meta.version+1,
+              updated_at=excluded.updated_at
+          `).bind(now));
+
+          let results;
+          try {
+            results = await env.DB.batch(statements);
+          } catch (error) {
+            console.error("[CORE_TAXONOMY_BATCH_EXCEPTION]", {
+              resource,
+              message: error instanceof Error ? error.message : String(error)
+            });
+            return json({ success: false, error: "Taxonomy write failed" }, 500, origin);
+          }
+          if (results.some((result) => !result.success)) {
+            console.error("[CORE_TAXONOMY_BATCH_RESULT_FAILED]", {
+              resource,
+              results: results.map((result) => ({
+                success: result.success,
+                error: result.error,
+                changes: result.meta?.changes
+              }))
+            });
+            return json({ success: false, error: "Taxonomy write failed" }, 500, origin);
+          }
+
+          const catalogMeta = await env.DB.prepare(
+            "SELECT version FROM catalog_meta WHERE id='catalog'"
+          ).first<{ version: number }>();
+
+          if (!catalogMeta || !Number.isFinite(Number(catalogMeta.version)) || Number(catalogMeta.version) < 1) {
+            return json({ success: false, error: "Catalog version update could not be verified" }, 500, origin);
+          }
+
+          const saved = await env.DB.prepare(
+            `SELECT id, active, data_json FROM ${table} WHERE id=?`
+          ).bind(id).first<{ id: string; active: number; data_json: string }>();
+
+          if (!saved || saved.active !== active) {
+            return json({ success: false, error: "Taxonomy write could not be verified" }, 500, origin);
+          }
+
+          return json({
+            success: true,
+            [responseKey]: JSON.parse(saved.data_json)
+          }, 200, origin);
+        }
+
+        const id = decodeURIComponent(
+          coreTaxonomyMatch[2] || url.searchParams.get("id") || ""
+        ).trim();
+
+        if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id)) {
+          return json({ success: false, error: "Invalid taxonomy ID" }, 400, origin);
+        }
+
+        const existing = await env.DB.prepare(
+          `SELECT id, active, data_json FROM ${table} WHERE id=?`
+        ).bind(id).first<{ id: string; active: number; data_json: string }>();
+
+        if (!existing || existing.active === 0) {
+          return json({ success: false, error: "Taxonomy record not found" }, 404, origin);
+        }
+
+        let oldData: Record<string, unknown> = {};
+        try {
+          oldData = JSON.parse(existing.data_json) as Record<string, unknown>;
+        } catch {
+          oldData = {};
+        }
+
+        const now = new Date().toISOString();
+        const deactivateStatement = resource === "categories"
+          ? env.DB.prepare(
+              `UPDATE categories SET active=0,
+               data_json=json_set(data_json,'$.active',0,'$.updated_at',?)
+               WHERE id=? AND active=1`
+            ).bind(now, id)
+          : env.DB.prepare(
+              `UPDATE ${table} SET active=0, updated_at=?,
+               data_json=json_set(data_json,'$.active',0,'$.updated_at',?)
+               WHERE id=? AND active=1`
+            ).bind(now, now, id);
+
+        const statements: D1Statement[] = [deactivateStatement];
+
+        if (resource === "categories") {
+          statements.push(env.DB.prepare(`
+           UPDATE products SET data_json=json_set(
+  data_json, '$.category', 'Uncategorized',
+  '$.category_id', '', '$.category_slug', 'uncategorized'
+), updated_at=? WHERE
+  lower(trim(coalesce(json_extract(
+    CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+    '$.category_id'
+  ),'')))=lower(?) OR
+  lower(trim(coalesce(json_extract(
+    CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+    '$.category_slug'
+  ),'')))=lower(?) OR
+  lower(trim(coalesce(json_extract(
+    CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+    '$.category'
+  ),'')))=lower(?)
+          `).bind(now, id, String(oldData.slug || ""), String(oldData.name || "")));
+          statements.push(env.DB.prepare(`
+            UPDATE subcategories SET active=0, updated_at=?,
+              data_json=json_set(data_json,'$.active',0,'$.updated_at',?)
+            WHERE category_id=? OR category_slug=?
+          `).bind(now, now, id, String(oldData.slug || "")));
+               } else if (resource === "subcategories") {
+          statements.push(env.DB.prepare(`
+            UPDATE products SET data_json=json_set(
+              data_json,
+              '$.sub_category', '',
+              '$.subcategory_id', '',
+              '$.subcategory_slug', ''
+            ), updated_at=? WHERE
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.subcategory_id'
+              ),'')))=lower(?) OR
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.subcategory_slug'
+              ),'')))=lower(?) OR
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.sub_category'
+              ),'')))=lower(?)
+          `).bind(now, id, String(oldData.slug || ""), String(oldData.name || "")));
+        } else {
+          statements.push(env.DB.prepare(`
+            UPDATE products SET data_json=json_set(
+              data_json,
+              '$.brand', 'Other',
+              '$.brand_id', 'brand-other',
+              '$.brand_slug', 'other'
+            ), updated_at=? WHERE
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.brand_id'
+              ),'')))=lower(?) OR
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.brand_slug'
+              ),'')))=lower(?) OR
+              lower(trim(coalesce(json_extract(
+                CASE WHEN json_valid(data_json)=1 THEN data_json ELSE '{}' END,
+                '$.brand'
+              ),'')))=lower(?)
+          `).bind(now, id, String(oldData.slug || ""), String(oldData.name || "")));
+        }
+        statements.push(env.DB.prepare(`
+          INSERT INTO catalog_meta (id, version, updated_at)
+          VALUES ('catalog', 2, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            version=catalog_meta.version+1,
+            updated_at=excluded.updated_at
+        `).bind(now));
+
+        const results = await env.DB.batch(statements);
+        if (results.some((result) => !result.success)) {
+          return json({ success: false, error: "Taxonomy delete failed" }, 500, origin);
+        }
+
+        const catalogMeta = await env.DB.prepare(
+          "SELECT version FROM catalog_meta WHERE id='catalog'"
+        ).first<{ version: number }>();
+
+        if (!catalogMeta || !Number.isFinite(Number(catalogMeta.version)) || Number(catalogMeta.version) < 1) {
+          return json({ success: false, error: "Catalog version update could not be verified" }, 500, origin);
+        }
+
+        const verified = await env.DB.prepare(
+          `SELECT active FROM ${table} WHERE id=?`
+        ).bind(id).first<{ active: number }>();
+
+        if (!verified || verified.active !== 0) {
+          return json({ success: false, error: "Taxonomy delete could not be verified" }, 500, origin);
+        }
+
+        return json({ success: true, deleted: true, id }, 200, origin);
+      }
       // Admin taxonomy writes: Firebase ID Token is mandatory.
       const taxonomyAdminMatch = url.pathname.match(
         /^\/api\/admin\/(product-types|child-categories)(?:\/([^/]+))?$/

@@ -180,7 +180,7 @@ export const Hero: React.FC<HeroProps> = ({
         /* Displays full-width edge-to-edge without forcing product box or side text */
         /* ========================================================================= */
         <div
-          className="relative w-full rounded-2xl sm:rounded-3xl overflow-hidden shadow-xs cursor-pointer group select-none bg-zinc-950 border border-zinc-200/80 transition-all duration-500"
+          className="relative w-full rounded-xl sm:rounded-2xl lg:rounded-3xl overflow-hidden shadow-md hover:shadow-xl cursor-pointer group select-none bg-zinc-950 border border-zinc-200/70 transition-all duration-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-500/40"
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}
           onClick={handleCtaClick}
@@ -203,7 +203,7 @@ export const Hero: React.FC<HeroProps> = ({
               alt={slide.titlePrimary || 'Maxora Promotional Banner'}
               width={1400}
               height={550}
-              className="w-full h-auto max-h-[550px] min-h-[160px] sm:min-h-[260px] md:min-h-[340px] lg:min-h-[400px] object-cover transition-transform duration-700 group-hover:scale-[1.01]"
+              className="block w-full aspect-[16/7] sm:aspect-[14/5] max-h-[550px] min-h-[150px] sm:min-h-[220px] md:min-h-[280px] object-cover object-center transition-transform duration-700 group-hover:scale-[1.015]"
               fetchPriority={currentSlide === 0 ? "high" : "auto"}
               loading={currentSlide === 0 ? "eager" : "lazy"}
               decoding="async"
@@ -263,7 +263,7 @@ export const Hero: React.FC<HeroProps> = ({
         /* COLLAGE / TEXT BANNER: 2-Column Headline + 4-Gadget Collage Layout        */
         /* ========================================================================= */
         <div
-          className={`relative bg-gradient-to-r ${bgClass} border border-sky-200/70 rounded-3xl p-6 sm:p-10 lg:p-12 shadow-xs overflow-hidden transition-all duration-700`}
+          className={`relative bg-gradient-to-r ${bgClass} border border-sky-200/70 rounded-2xl sm:rounded-3xl p-5 sm:p-8 lg:p-10 xl:p-12 shadow-sm hover:shadow-md overflow-hidden transition-all duration-700`}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}
         >

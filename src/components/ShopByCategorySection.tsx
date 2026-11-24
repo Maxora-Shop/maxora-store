@@ -385,7 +385,7 @@ export const ShopByCategorySection: React.FC<ShopByCategorySectionProps> = ({
   return (
     <section
       id="shop-by-category-section"
-      className="my-6 sm:my-8 w-full bg-white transition-all overflow-hidden"
+      className="my-6 sm:my-9 w-full bg-white transition-all overflow-hidden"
       aria-label="Shop by Category"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -397,7 +397,7 @@ export const ShopByCategorySection: React.FC<ShopByCategorySectionProps> = ({
             <span className="text-[#008A45] flex items-center justify-center animate-pulse">
               <LayoutGrid className="w-5 h-5 sm:w-6 sm:h-6" />
             </span>
-            <h2 className="text-2xl sm:text-3xl font-black text-zinc-900 tracking-tight">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-zinc-950 tracking-tight">
               Shop by <span className="text-[#008A45]">Category</span>
             </h2>
           </div>
@@ -504,7 +504,7 @@ export const ShopByCategorySection: React.FC<ShopByCategorySectionProps> = ({
                     title={`Shop ${cat.name}`}
                   >
                     {/* Circular Category Image Container with soft gradient background & hover glow */}
-                    <div className="relative w-28 h-28 sm:w-36 sm:h-36 md:w-40 md:h-40 rounded-full mx-auto aspect-square flex items-center justify-center bg-gradient-to-b from-[#f2faf5] to-[#def3e7] border-2 border-emerald-100/90 shadow-[0_6px_20px_rgba(5,150,105,0.09)] group-hover:shadow-[0_10px_28px_rgba(5,150,105,0.22)] group-hover:border-emerald-300 transition-all duration-300 overflow-visible">
+                    <div className="relative w-full h-28 sm:h-36 md:h-40 rounded-2xl mx-auto flex items-center justify-center bg-gradient-to-br from-emerald-50 to-white border border-zinc-200/80 shadow-sm group-hover:shadow-lg group-hover:border-emerald-300 transition-all duration-300 overflow-visible">
                       <div className="w-full h-full rounded-full overflow-hidden flex items-center justify-center p-3 sm:p-4">
                         <img
                           src={imageSrc}
@@ -595,7 +595,7 @@ export const ShopByCategorySection: React.FC<ShopByCategorySectionProps> = ({
                   className="group flex flex-col items-center text-left w-full cursor-pointer focus:outline-none transition-transform duration-200 hover:-translate-y-1.5"
                   title={`Shop ${cat.name}`}
                 >
-                  <div className="relative w-28 h-28 sm:w-36 sm:h-36 md:w-40 md:h-40 rounded-full mx-auto aspect-square flex items-center justify-center bg-gradient-to-b from-[#f2faf5] to-[#def3e7] border-2 border-emerald-100/90 shadow-[0_4px_16px_rgba(5,150,105,0.08)] group-hover:border-emerald-300 group-hover:shadow-[0_8px_24px_rgba(5,150,105,0.18)] transition-all overflow-visible">
+                  <div className="relative w-full h-28 sm:h-36 md:h-40 rounded-2xl mx-auto flex items-center justify-center bg-gradient-to-br from-emerald-50 to-white border border-zinc-200/80 shadow-sm group-hover:border-emerald-300 group-hover:shadow-lg transition-all overflow-visible">
                     <div className="w-full h-full rounded-full overflow-hidden flex items-center justify-center p-3 sm:p-4">
                       <img
                         src={imageSrc}

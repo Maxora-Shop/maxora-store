@@ -1519,13 +1519,14 @@ export const storeService = {
     const targetDocId = String(target.id);
 
     // D1 is the only authoritative persistence target.
-    const apiRes = await tryApi<{ success?: boolean }>(`/api/admin/products/${encodeURIComponent(targetDocId)}`, {
+    const apiRes = await tryApi<{ success?: boolean; deleted?: boolean; error?: string }>(`/api/admin/products/${encodeURIComponent(targetDocId)}`, {
       method: 'DELETE',
       headers: getAuthHeaders(adminPassword),
+      timeoutMs: 15000,
     });
 
-    if (!apiRes.success || apiRes.data?.success === false) {
-      throw new Error('D1 product deletion failed. Local cache was not changed.');
+    if (!apiRes.success || apiRes.data?.success !== true || apiRes.data?.deleted !== true) {
+      throw new Error(apiRes.error || apiRes.data?.error || 'D1 product deletion was not confirmed. Local cache was not changed.');
     }
     // 5. Update local cache
     const filtered = local.filter((p) => {
@@ -2806,6 +2807,8 @@ export const storeService = {
     const rawName = (catData.name || '').trim();
     const slug = (catData.slug && catData.slug.trim()) ? generateSlug(catData.slug) : generateSlug(rawName);
     const id = catData.id || `cat-${slug || Date.now()}`;
+    const current = getLocal<Category[]>(CATEGORIES_KEY, INITIAL_CATEGORIES);
+    const existing = current.find((c) => c.id === id || c.slug === slug);
 
     const newCategory: Category = {
       id,
@@ -2817,26 +2820,34 @@ export const storeService = {
       active: catData.active !== undefined ? (catData.active ? 1 : 0) : 1,
       meta_title: catData.meta_title || '',
       meta_description: catData.meta_description || '',
-      created_at: catData.created_at || new Date().toISOString(),
+      created_at: existing?.created_at || catData.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
 
-    // 1. OPTIMISTIC & LOCAL-FIRST: Update local storage & memory IMMEDIATELY so UI updates with 0ms latency
-    const current = getLocal<Category[]>(CATEGORIES_KEY, INITIAL_CATEGORIES);
-    const existing = current.find((c) => c.id === id || c.slug === slug);
-    const oldName = existing?.name;
-    const oldSlug = existing?.slug;
+    try {
+      const apiRes = await tryApi<any>('/api/admin/categories', {
+        method: 'POST',
+        headers: getAuthHeaders(adminPassword),
+        body: JSON.stringify(newCategory),
+      });
 
-    if (existing && (oldName !== newCategory.name || oldSlug !== newCategory.slug)) {
-      // 1a. Cascade update subcategories
+      if (apiRes?.success !== true || apiRes.data?.success !== true || !apiRes.data?.category) {
+        console.error('D1 category save was not confirmed:', apiRes);
+        return { success: false, category: newCategory };
+      }
+    } catch (error) {
+      console.error('D1 category save failed:', error);
+      return { success: false, category: newCategory };
+    }
+
+    if (existing && (existing.name !== newCategory.name || existing.slug !== newCategory.slug)) {
       const subcats = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
       let subcatsChanged = false;
-      subcats.forEach((s) => {
-        if (s.category_id === id || (oldSlug && s.category_slug === oldSlug)) {
-          s.category_id = newCategory.id;
-          s.category_slug = newCategory.slug;
+      subcats.forEach((sub) => {
+        if (sub.category_id === id || sub.category_slug === existing.slug) {
+          sub.category_id = id;
+          sub.category_slug = newCategory.slug;
           subcatsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'subcategories', s.id), cleanForFirestore(s), { merge: true }), 2000, 'Cascade subcategory write');
         }
       });
       if (subcatsChanged) {
@@ -2844,126 +2855,133 @@ export const storeService = {
         notifySubCategoriesChanged();
       }
 
-      // 1b. Cascade update products
-      const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      let prodsChanged = false;
-      prods.forEach((p) => {
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let productsChanged = false;
+      products.forEach((product) => {
         if (
-          p.category_id === id ||
-          (oldSlug && p.category_slug === oldSlug) ||
-          (oldName && p.category && p.category.toLowerCase().trim() === oldName.toLowerCase().trim())
+          product.category_id === id ||
+          product.category_slug === existing.slug ||
+          (existing.name && product.category?.toLowerCase().trim() === existing.name.toLowerCase().trim())
         ) {
-          p.category = newCategory.name;
-          p.category_id = newCategory.id;
-          p.category_slug = newCategory.slug;
-          prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product write');
+          product.category = newCategory.name;
+          product.category_id = id;
+          product.category_slug = newCategory.slug;
+          productsChanged = true;
         }
       });
-      if (prodsChanged) {
-        setLocal(PRODUCTS_KEY, prods);
+      if (productsChanged) {
+        setLocal(PRODUCTS_KEY, products);
         notifyProductsChanged();
       }
     }
 
-    const idx = current.findIndex((c) => c.id === id || c.slug === slug);
-    let updated: Category[];
-    if (idx >= 0) {
-      updated = [...current];
-      updated[idx] = newCategory;
-    } else {
-      updated = [...current, newCategory];
-    }
+    const index = current.findIndex((category) => category.id === id || category.slug === slug);
+    const updated = [...current];
+    if (index >= 0) updated[index] = newCategory;
+    else updated.push(newCategory);
+
     setLocal(CATEGORIES_KEY, updated);
     notifyCategoriesChanged();
-
-    // 2. Persist to Backend API in background (updates server disk / maxora_db.json)
-    tryApi('/api/admin/categories', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newCategory),
-    }).catch(() => {});
-    tryApi('/api/categories', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newCategory),
-    }).catch(() => {});
-
-    // 3. Persist to Firestore in background safely with timeout (never hangs UI)
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'categories', id), cleanForFirestore(newCategory), { merge: true }),
-      2500,
-      'saveCategory'
-    );
 
     return { success: true, category: newCategory };
   },
-
   async deleteCategory(categoryId: string, adminPassword?: string): Promise<{ success: boolean }> {
-    const current = getLocal<Category[]>(CATEGORIES_KEY, INITIAL_CATEGORIES);
-    const catToDelete = current.find((c) => c.id === categoryId);
-    const catName = catToDelete?.name?.toLowerCase().trim();
-    const catSlug = catToDelete?.slug?.toLowerCase().trim();
-
-    const updated = current.filter((c) => c.id !== categoryId);
-    setLocal(CATEGORIES_KEY, updated);
-
-    // 1. Unlink any products that were in this category
-    const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-    let prodsChanged = false;
-    prods.forEach((p) => {
-      if (
-        p.category_id === categoryId ||
-        (catSlug && (p.category_slug || '').toLowerCase().trim() === catSlug) ||
-        (catName && (p.category || '').toLowerCase().trim() === catName)
-      ) {
-        p.category = 'Uncategorized';
-        p.category_id = '';
-        p.category_slug = 'uncategorized';
-        prodsChanged = true;
-        safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), {
-          category: 'Uncategorized',
-          category_id: '',
-          category_slug: 'uncategorized',
-        }, { merge: true }), 2000, 'Unlink product category');
+    try {
+      const apiRes = await tryApi<{ success?: boolean; deleted?: boolean; error?: string }>(
+        `/api/admin/categories/${encodeURIComponent(categoryId)}`,
+        { method: 'DELETE', headers: getAuthHeaders(adminPassword), timeoutMs: 15000 }
+      );
+      if (!apiRes.success || apiRes.data?.success !== true || apiRes.data?.deleted !== true) {
+        console.error('deleteCategory: D1 deletion not confirmed', apiRes.error || apiRes.data?.error);
+        return { success: false };
       }
-    });
-    if (prodsChanged) {
-      setLocal(PRODUCTS_KEY, prods);
-      notifyProductsChanged();
+
+      const current = getLocal<Category[]>(CATEGORIES_KEY, INITIAL_CATEGORIES);
+      const cat = current.find((c) => c.id === categoryId);
+      const catSlug = cat?.slug?.toLowerCase().trim();
+      const catName = cat?.name?.toLowerCase().trim();
+
+      setLocal(CATEGORIES_KEY, current.filter((c) => c.id !== categoryId));
+
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let productsChanged = false;
+      products.forEach((p) => {
+        if (
+          p.category_id === categoryId ||
+          (!!catSlug && (p.category_slug || '').toLowerCase().trim() === catSlug) ||
+          (!!catName && (p.category || '').toLowerCase().trim() === catName)
+        ) {
+          p.category = 'Uncategorized';
+          p.category_id = '';
+          p.category_slug = 'uncategorized';
+          productsChanged = true;
+        }
+      });
+      if (productsChanged) {
+        setLocal(PRODUCTS_KEY, products);
+        notifyProductsChanged();
+      }
+
+      const subcats = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
+      const remaining = subcats.filter(
+        (s) => s.category_id !== categoryId && (!catSlug || s.category_slug !== catSlug)
+      );
+      if (remaining.length !== subcats.length) {
+        setLocal(SUBCATEGORIES_KEY, remaining);
+        notifySubCategoriesChanged();
+      }
+
+      notifyCategoriesChanged();
+      return { success: true };
+    } catch (error) {
+      console.error('deleteCategory failed:', error);
+      return { success: false };
     }
-
-    // 2. Unlink or remove subcategories that belonged to this category
-    const subcats = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
-    const remainingSubcats = subcats.filter((s) => s.category_id !== categoryId && s.category_slug !== catSlug);
-    if (remainingSubcats.length !== subcats.length) {
-      setLocal(SUBCATEGORIES_KEY, remainingSubcats);
-      notifySubCategoriesChanged();
-    }
-
-    notifyCategoriesChanged();
-
-    // Delete from Backend API
-    tryApi(`/api/admin/categories/${categoryId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(adminPassword),
-    }).catch(() => {});
-    tryApi(`/api/categories?id=${categoryId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(adminPassword),
-    }).catch(() => {});
-
-    // Delete from Firestore safely with timeout
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'categories', categoryId)),
-      2500,
-      'deleteCategory'
-    );
-
-    return { success: true };
   },
 
-  // 7. SUBCATEGORIES
+  async deleteSubCategory(subCategoryId: string, adminPassword?: string): Promise<{ success: boolean }> {
+    try {
+      const apiRes = await tryApi<{ success?: boolean; deleted?: boolean; error?: string }>(
+        `/api/admin/subcategories/${encodeURIComponent(subCategoryId)}`,
+        { method: 'DELETE', headers: getAuthHeaders(adminPassword), timeoutMs: 15000 }
+      );
+      if (!apiRes.success || apiRes.data?.success !== true || apiRes.data?.deleted !== true) {
+        console.error('deleteSubCategory: D1 deletion not confirmed', apiRes.error || apiRes.data?.error);
+        return { success: false };
+      }
+
+      const current = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
+      const sub = current.find((item) => item.id === subCategoryId);
+      const slug = sub?.slug?.toLowerCase().trim();
+      const name = sub?.name?.toLowerCase().trim();
+      setLocal(SUBCATEGORIES_KEY, current.filter((item) => item.id !== subCategoryId));
+
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let productsChanged = false;
+      products.forEach((product) => {
+        if (
+          product.subcategory_id === subCategoryId ||
+          (!!slug && (product.subcategory_slug || '').toLowerCase().trim() === slug) ||
+          (!!name && (product.sub_category || '').toLowerCase().trim() === name)
+        ) {
+          product.sub_category = '';
+          product.subcategory_id = '';
+          product.subcategory_slug = '';
+          productsChanged = true;
+        }
+      });
+      if (productsChanged) {
+        setLocal(PRODUCTS_KEY, products);
+        notifyProductsChanged();
+      }
+      notifySubCategoriesChanged();
+      return { success: true };
+    } catch (error) {
+      console.error('deleteSubCategory failed:', error);
+      return { success: false };
+    }
+  },
+    // 7. SUBCATEGORIES
   async getSubCategories(categorySlug?: string): Promise<SubCategory[]> {
     let subcats: SubCategory[] = [];
     let firestoreSuccess = false;
@@ -3024,7 +3042,6 @@ export const storeService = {
     const rawName = (subData.name || '').trim();
     const slug = (subData.slug && subData.slug.trim()) ? generateSlug(subData.slug) : generateSlug(rawName);
     const id = subData.id || `subcat-${slug || Date.now()}`;
-
     const newSubCategory: SubCategory = {
       id,
       category_id: subData.category_id || '',
@@ -3039,141 +3056,52 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // 1. OPTIMISTIC & LOCAL-FIRST
-    const current = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
-    const existing = current.find((s) => s.id === id || s.slug === slug);
-    const oldName = existing?.name;
-    const oldSlug = existing?.slug;
+    try {
+      const apiRes = await tryApi<{ success?: boolean; subCategory?: SubCategory; error?: string }>(
+        '/api/admin/subcategories',
+        {
+          method: 'POST',
+          headers: getAuthHeaders(adminPassword),
+          body: JSON.stringify(newSubCategory),
+          timeoutMs: 15000,
+        }
+      );
+      if (!apiRes.success || apiRes.data?.success !== true) {
+        console.error('saveSubCategory: D1 write not confirmed', apiRes.error || apiRes.data?.error);
+        return { success: false, subCategory: newSubCategory };
+      }
 
-    if (existing && (oldName !== newSubCategory.name || oldSlug !== newSubCategory.slug)) {
-      // Cascade update products with this subcategory
-      const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      let prodsChanged = false;
-      prods.forEach((p) => {
-        if (
-          p.subcategory_id === id ||
-          (oldSlug && p.subcategory_slug === oldSlug) ||
-          (oldName && p.sub_category && p.sub_category.toLowerCase().trim() === oldName.toLowerCase().trim())
-        ) {
+      const current = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
+      const idx = current.findIndex((s) => s.id === id || s.slug === slug);
+      const updated = [...current];
+      if (idx >= 0) updated[idx] = newSubCategory;
+      else updated.push(newSubCategory);
+      setLocal(SUBCATEGORIES_KEY, updated);
+      notifySubCategoriesChanged();
+
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let productsChanged = false;
+      products.forEach((p) => {
+        if (p.subcategory_id === id || p.subcategory_slug === slug) {
           p.sub_category = newSubCategory.name;
-          p.subcategory_id = newSubCategory.id;
-          p.subcategory_slug = newSubCategory.slug;
-          prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product subcategory write');
+          p.subcategory_id = id;
+          p.subcategory_slug = slug;
+          productsChanged = true;
         }
       });
-      if (prodsChanged) {
-        setLocal(PRODUCTS_KEY, prods);
+      if (productsChanged) {
+        setLocal(PRODUCTS_KEY, products);
         notifyProductsChanged();
       }
 
-      // Cascade update product types
-      const types = getLocal<ProductType[]>(PRODUCT_TYPES_KEY, INITIAL_PRODUCT_TYPES);
-      let typesChanged = false;
-      types.forEach((t) => {
-        if (t.subcategory_id === id || (oldSlug && t.subcategory_slug === oldSlug)) {
-          t.subcategory_id = newSubCategory.id;
-          t.subcategory_slug = newSubCategory.slug;
-          typesChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'product_types', t.id), cleanForFirestore(t), { merge: true }), 2000, 'Cascade product_type subcategory write');
-        }
-      });
-      if (typesChanged) {
-        setLocal(PRODUCT_TYPES_KEY, types);
-        notifyProductTypesChanged();
-      }
+      return { success: true, subCategory: newSubCategory };
+    } catch (error) {
+      console.error('saveSubCategory failed:', error);
+      return { success: false, subCategory: newSubCategory };
     }
-
-    const idx = current.findIndex((s) => s.id === id || s.slug === slug);
-    let updated: SubCategory[];
-    if (idx >= 0) {
-      updated = [...current];
-      updated[idx] = newSubCategory;
-    } else {
-      updated = [...current, newSubCategory];
-    }
-    setLocal(SUBCATEGORIES_KEY, updated);
-    notifySubCategoriesChanged();
-
-    // 2. Persist to Backend API
-    tryApi('/api/admin/subcategories', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newSubCategory),
-    }).catch(() => {});
-    tryApi('/api/subcategories', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newSubCategory),
-    }).catch(() => {});
-
-    // 3. Persist to Firestore safely in background with timeout
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'subcategories', id), cleanForFirestore(newSubCategory), { merge: true }),
-      2500,
-      'saveSubCategory'
-    );
-
-    return { success: true, subCategory: newSubCategory };
   },
 
-  async deleteSubCategory(subCategoryId: string, adminPassword?: string): Promise<{ success: boolean }> {
-    const current = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
-    const subToDelete = current.find((s) => s.id === subCategoryId);
-    const subSlug = subToDelete?.slug?.toLowerCase().trim();
-    const subName = subToDelete?.name?.toLowerCase().trim();
-
-    const updated = current.filter((s) => s.id !== subCategoryId);
-    setLocal(SUBCATEGORIES_KEY, updated);
-
-    // Unlink products associated with this subcategory
-    const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-    let prodsChanged = false;
-    prods.forEach((p) => {
-      if (
-        p.subcategory_id === subCategoryId ||
-        (subSlug && (p.subcategory_slug || '').toLowerCase().trim() === subSlug) ||
-        (subName && (p.sub_category || '').toLowerCase().trim() === subName)
-      ) {
-        p.sub_category = '';
-        p.subcategory_id = '';
-        p.subcategory_slug = '';
-        prodsChanged = true;
-        safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), {
-          sub_category: '',
-          subcategory_id: '',
-          subcategory_slug: '',
-        }, { merge: true }), 2000, 'Unlink product subcategory');
-      }
-    });
-    if (prodsChanged) {
-      setLocal(PRODUCTS_KEY, prods);
-      notifyProductsChanged();
-    }
-
-    notifySubCategoriesChanged();
-
-    // Delete from Backend API
-    tryApi(`/api/admin/subcategories/${subCategoryId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(adminPassword),
-    }).catch(() => {});
-    tryApi(`/api/subcategories?id=${subCategoryId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(adminPassword),
-    }).catch(() => {});
-
-    // Delete from Firestore safely with timeout
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'subcategories', subCategoryId)),
-      2500,
-      'deleteSubCategory'
-    );
-
-    return { success: true };
-  },
-
-  // 6b. PRODUCT TYPES (Tier 3)
+    // 6b. PRODUCT TYPES (Tier 3)
   async getProductTypes(subcategorySlugOrId?: string, activeOnly: boolean = false): Promise<ProductType[]> {
     const local = getLocal<ProductType[]>(PRODUCT_TYPES_KEY, INITIAL_PRODUCT_TYPES);
     try {
@@ -3770,7 +3698,6 @@ export const storeService = {
     const rawName = (brandData.name || '').trim();
     const slug = (brandData.slug && brandData.slug.trim()) ? generateSlug(brandData.slug) : generateSlug(rawName);
     const id = brandData.id || `brand-${slug || Date.now()}`;
-
     const newBrand: Brand = {
       id,
       name: rawName || 'Other',
@@ -3786,127 +3713,96 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // 1. Persist to Firestore
     try {
-      await setDoc(doc(db, 'brands', id), cleanForFirestore(newBrand), { merge: true });
-    } catch (e) {
-      console.warn('Firestore saveBrand error:', e);
-    }
+      const apiRes = await tryApi<{ success?: boolean; brand?: Brand; error?: string }>(
+        '/api/admin/brands',
+        {
+          method: 'POST',
+          headers: getAuthHeaders(adminPassword),
+          body: JSON.stringify(newBrand),
+          timeoutMs: 15000,
+        }
+      );
+      if (!apiRes.success || apiRes.data?.success !== true) {
+        console.error('saveBrand: D1 write not confirmed', apiRes.error || apiRes.data?.error);
+        return { success: false, brand: newBrand };
+      }
 
-    // 2. Cascade update products if Brand name or slug changed
-    const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
-    const existing = current.find((b) => b.id === id);
-    const oldName = existing?.name;
-    const oldSlug = existing?.slug;
+      const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
+      const idx = current.findIndex((b) => b.id === id || b.slug === slug);
+      const updated = [...current];
+      if (idx >= 0) updated[idx] = newBrand;
+      else updated.push(newBrand);
+      setLocal(BRANDS_KEY, updated);
+      notifyBrandsChanged();
 
-    if (existing && (oldName !== newBrand.name || oldSlug !== newBrand.slug)) {
-      const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      let prodsChanged = false;
-      prods.forEach((p) => {
-        if (
-          p.brand_id === id ||
-          (oldSlug && p.brand_slug === oldSlug) ||
-          (oldName && p.brand && p.brand.toLowerCase().trim() === oldName.toLowerCase().trim())
-        ) {
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let productsChanged = false;
+      products.forEach((p) => {
+        if (p.brand_id === id || p.brand_slug === slug) {
           p.brand = newBrand.name;
-          p.brand_id = newBrand.id;
-          p.brand_slug = newBrand.slug;
-          prodsChanged = true;
-          setDoc(doc(db, 'products', String(p.id)), p, { merge: true }).catch(() => {});
+          p.brand_id = id;
+          p.brand_slug = slug;
+          productsChanged = true;
         }
       });
-      if (prodsChanged) {
-        setLocal(PRODUCTS_KEY, prods);
+      if (productsChanged) {
+        setLocal(PRODUCTS_KEY, products);
         notifyProductsChanged();
       }
-    }
 
-    // 3. Update local cache
-    const idx = current.findIndex((b) => b.id === id || b.slug === slug);
-    let updated: Brand[];
-    if (idx >= 0) {
-      updated = [...current];
-      updated[idx] = newBrand;
-    } else {
-      updated = [...current, newBrand];
+      return { success: true, brand: newBrand };
+    } catch (error) {
+      console.error('saveBrand failed:', error);
+      return { success: false, brand: newBrand };
     }
-    setLocal(BRANDS_KEY, updated);
-    notifyBrandsChanged();
-
-    // 4. REST API sync
-    try {
-      await tryApi('/api/admin/brands', {
-        method: 'POST',
-        headers: getAuthHeaders(adminPassword),
-        body: JSON.stringify(newBrand),
-      });
-    } catch {
-      // non-blocking
-    }
-
-    return { success: true, brand: newBrand };
   },
 
-  async deleteBrand(brandId: string, adminPassword?: string): Promise<{ success: boolean; affectedProductsCount: number }> {
-    // 1. Delete from Firestore
+    async deleteBrand(brandId: string, adminPassword?: string): Promise<{ success: boolean; affectedProductsCount: number }> {
     try {
-      await deleteDoc(doc(db, 'brands', brandId));
-    } catch (e) {
-      console.warn('Firestore deleteBrand error:', e);
-    }
-
-    const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
-    const brandToDelete = current.find((b) => b.id === brandId);
-    const brandName = brandToDelete?.name?.toLowerCase().trim();
-    const brandSlug = brandToDelete?.slug?.toLowerCase().trim();
-
-    const updated = current.filter((b) => b.id !== brandId);
-    setLocal(BRANDS_KEY, updated);
-    notifyBrandsChanged();
-
-    // 2. Re-assign products belonging to this brand to "Other" so product data is never lost or orphaned
-    const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-    let affectedCount = 0;
-    let prodsChanged = false;
-
-    prods.forEach((p) => {
-      if (
-        p.brand_id === brandId ||
-        (brandSlug && (p.brand_slug || '').toLowerCase().trim() === brandSlug) ||
-        (brandName && (p.brand || '').toLowerCase().trim() === brandName)
-      ) {
-        p.brand = 'Other';
-        p.brand_id = 'brand-other';
-        p.brand_slug = 'other';
-        affectedCount++;
-        prodsChanged = true;
-        setDoc(doc(db, 'products', String(p.id)), {
-          brand: 'Other',
-          brand_id: 'brand-other',
-          brand_slug: 'other',
-        }, { merge: true }).catch(() => {});
+      const apiRes = await tryApi<{ success?: boolean; deleted?: boolean; error?: string }>(
+        `/api/admin/brands/${encodeURIComponent(brandId)}`,
+        { method: 'DELETE', headers: getAuthHeaders(adminPassword), timeoutMs: 15000 }
+      );
+      if (!apiRes.success || apiRes.data?.success !== true || apiRes.data?.deleted !== true) {
+        console.error('deleteBrand: D1 deletion not confirmed', apiRes.error || apiRes.data?.error);
+        return { success: false, affectedProductsCount: 0 };
       }
-    });
 
-    if (prodsChanged) {
-      setLocal(PRODUCTS_KEY, prods);
-      notifyProductsChanged();
-    }
+      const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
+      const brand = current.find((b) => b.id === brandId);
+      const brandName = brand?.name?.toLowerCase().trim();
+      const brandSlug = brand?.slug?.toLowerCase().trim();
+      setLocal(BRANDS_KEY, current.filter((b) => b.id !== brandId));
+      notifyBrandsChanged();
 
-    // 3. REST API delete
-    try {
-      await tryApi(`/api/admin/brands/${brandId}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders(adminPassword),
+      const products = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
+      let affectedCount = 0;
+      products.forEach((p) => {
+        if (
+          p.brand_id === brandId ||
+          (!!brandSlug && (p.brand_slug || '').toLowerCase().trim() === brandSlug) ||
+          (!!brandName && (p.brand || '').toLowerCase().trim() === brandName)
+        ) {
+          p.brand = 'Other';
+          p.brand_id = 'brand-other';
+          p.brand_slug = 'other';
+          affectedCount++;
+        }
       });
-    } catch {
-      // non-blocking
-    }
+      if (affectedCount > 0) {
+        setLocal(PRODUCTS_KEY, products);
+        notifyProductsChanged();
+      }
 
-    return { success: true, affectedProductsCount: affectedCount };
+      return { success: true, affectedProductsCount: affectedCount };
+    } catch (error) {
+      console.error('deleteBrand failed:', error);
+      return { success: false, affectedProductsCount: 0 };
+    }
   },
 
-  async testUddoktaPayConnection(apiKey?: string, apiUrl?: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    async testUddoktaPayConnection(apiKey?: string, apiUrl?: string): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/admin/payment/test-connection', {
         method: 'POST',

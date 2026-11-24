@@ -227,7 +227,8 @@ export const AdminCategories: React.FC<AdminCategoriesProps> = ({
   const handleToggleCategoryStatus = async (cat: Category) => {
     try {
       const newActive = (cat.active === 0 || cat.active === false) ? 1 : 0;
-      await taxonomySaveCategory({ ...cat, active: newActive }, password);
+      const result = await taxonomySaveCategory({ ...cat, active: newActive }, password);
+      if (result?.success !== true) throw new Error("Category status update was not confirmed by the server.");
       showToast(`Category "${cat.name}" is now ${newActive ? 'Active' : 'Hidden'}!`, 'success');
       if (onUpdated) onUpdated();
     } catch (err: any) {
@@ -238,7 +239,8 @@ export const AdminCategories: React.FC<AdminCategoriesProps> = ({
   const handleToggleSubStatus = async (sub: SubCategory) => {
     try {
       const newActive = (sub.active === 0 || sub.active === false) ? 1 : 0;
-      await taxonomySaveSubCategory({ ...sub, active: newActive }, password);
+      const result = await taxonomySaveSubCategory({ ...sub, active: newActive }, password);
+      if (result?.success !== true) throw new Error("Subcategory status update was not confirmed by the server.");
       showToast(`Subcategory "${sub.name}" is now ${newActive ? 'Active' : 'Hidden'}!`, 'success');
       if (onUpdated) onUpdated();
     } catch (err: any) {
@@ -295,7 +297,8 @@ export const AdminCategories: React.FC<AdminCategoriesProps> = ({
         image_url: editingCategory.image_url?.trim() || '',
       };
 
-      await taxonomySaveCategory(catToSave, password);
+      const result = await taxonomySaveCategory(catToSave, password);
+      if (result?.success !== true) throw new Error("Category save was not confirmed by the server.");
       showToast('Category saved successfully!', 'success');
       setIsCategoryModalOpen(false);
       setEditingCategory(null);
@@ -361,7 +364,8 @@ export const AdminCategories: React.FC<AdminCategoriesProps> = ({
         active: editingSub.active !== 0 && editingSub.active !== false ? 1 : 0,
       };
 
-      await taxonomySaveSubCategory(subToSave, password);
+      const result = await taxonomySaveSubCategory(subToSave, password);
+      if (result?.success !== true) throw new Error("Subcategory save was not confirmed by the server.");
       showToast('Subcategory saved successfully!', 'success');
       setIsSubModalOpen(false);
       setEditingSub(null);

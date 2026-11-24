@@ -2,6 +2,20 @@ import { storage, db } from '../firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { doc, setDoc } from 'firebase/firestore';
 
+function validateUploadedImageUrl(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('Image server did not return a valid URL.');
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'res.cloudinary.com' || !url.pathname.split('/')[1]) {
+      throw new Error('Only HTTPS Cloudinary image URLs are accepted.');
+    }
+    return url.toString();
+  } catch (error: any) {
+    throw new Error(error?.message || 'Invalid Cloudinary image URL.');
+  }
+}
 export interface CompressedImageResult {
   blob: Blob;
   dataUrl: string;
@@ -220,13 +234,9 @@ export async function uploadProductImageToStorage(
           continue;
         }
 
-        if (resp.ok && json.success && json.url && typeof json.url === 'string') {
+        if (resp.ok && json.success) {
           clearTimeout(abortTimeout);
-          let cleanUrl = json.url;
-          if (cleanUrl.includes('localhost:3000')) {
-            cleanUrl = cleanUrl.replace(/^https?:\/\/localhost:3000/i, '');
-          }
-          return cleanUrl;
+          return validateUploadedImageUrl(json.url);
         }
 
         lastError = json.error ? `HTTP ${status}: ${json.error}` : `Upload failed with HTTP ${status}`;
@@ -237,12 +247,6 @@ export async function uploadProductImageToStorage(
     clearTimeout(abortTimeout);
   } catch (serverErr: any) {
     lastError = serverErr?.message || 'Upload error';
-  }
-
-  // Graceful fallback: return the WebP compressed data URL so the product photo is never lost
-  if (dataUrl && dataUrl.startsWith('data:image/')) {
-    console.warn(`[ImageStorage] Server upload returned notice (${lastError}), using optimized compressed image.`);
-    return dataUrl;
   }
 
   throw new Error(lastError || 'Image upload failed');
@@ -295,23 +299,13 @@ export async function uploadCategoryImageToStorage(
       throw new Error(lastError);
     }
 
-    if (resp.ok && json.success && json.url && typeof json.url === 'string') {
-      let cleanUrl = json.url;
-      if (cleanUrl.includes('localhost:3000')) {
-        cleanUrl = cleanUrl.replace(/^https?:\/\/localhost:3000/i, '');
-      }
-      return cleanUrl;
+    if (resp.ok && json.success) {
+      return validateUploadedImageUrl(json.url);
     }
 
     lastError = json.error ? `HTTP ${status}: ${json.error}` : `Category upload failed with HTTP ${status}`;
   } catch (serverErr: any) {
     lastError = serverErr?.message || 'Network error';
-  }
-
-  // Graceful fallback: return the WebP compressed data URL so category icon is preserved
-  if (dataUrl && dataUrl.startsWith('data:image/')) {
-    console.warn(`[ImageStorage] Category upload returned notice (${lastError}), using optimized compressed image.`);
-    return dataUrl;
   }
 
   throw new Error(lastError || 'Category upload failed');

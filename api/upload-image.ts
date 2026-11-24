@@ -93,6 +93,18 @@ function generateCloudinarySignature(
   return { signature, stringToSign };
 }
 
+// Accept only HTTPS URLs hosted by the configured Cloudinary account.
+function getValidatedCloudinaryUrl(value: unknown, cloudName: string): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'res.cloudinary.com') return null;
+    if (url.pathname.split('/')[1] !== cloudName) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
 // Secure server-side Cloudinary upload helper
 async function uploadToCloudinary(
   dataUrl: string,
@@ -128,8 +140,9 @@ async function uploadToCloudinary(
 
       const res = await fetch(endpoint, { method: 'POST', body: presetFormData });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data.secure_url) {
-        return { success: true, url: data.secure_url, public_id: data.public_id };
+      const secureUrl = getValidatedCloudinaryUrl(data.secure_url, cloudName);
+      if (res.ok && secureUrl) {
+        return { success: true, url: secureUrl, public_id: data.public_id };
       }
     } catch {
       // Fall through to authenticated upload
@@ -167,10 +180,11 @@ async function uploadToCloudinary(
     });
 
     const basicData = await basicRes.json().catch(() => ({}));
-    if (basicRes.ok && basicData.secure_url) {
+    const secureUrl = getValidatedCloudinaryUrl(basicData.secure_url, cloudName);
+    if (basicRes.ok && secureUrl) {
       return {
         success: true,
-        url: basicData.secure_url,
+        url: secureUrl,
         public_id: basicData.public_id,
       };
     }
@@ -201,7 +215,8 @@ async function uploadToCloudinary(
   });
 
   const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.secure_url) {
+  const secureUrl = getValidatedCloudinaryUrl(result.secure_url, cloudName);
+  if (!response.ok || !secureUrl) {
     const rawErrMsg = result.error?.message || `Cloudinary rejected upload (HTTP ${response.status}): ${JSON.stringify(result)}`;
     let errMsg = rawErrMsg;
     if (rawErrMsg.toLowerCase().includes('invalid signature')) {
@@ -212,7 +227,7 @@ async function uploadToCloudinary(
 
   return {
     success: true,
-    url: result.secure_url,
+    url: secureUrl,
     public_id: result.public_id,
   };
 }
@@ -342,69 +357,32 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    // Step 2: Attempt Cloudinary Upload if credentials available (for non-favicon images)
+    // Non-favicon uploads must be stored on Cloudinary over HTTPS.
     try {
       const cloudResult = await uploadToCloudinary(data_url, product_id);
-      if (cloudResult.success && cloudResult.url) {
+      if (cloudResult.success && cloudResult.url &&
+          getValidatedCloudinaryUrl(cloudResult.url, getCloudinaryCredentials().cloudName)) {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
-        res.end(
-          JSON.stringify({
-            success: true,
-            url: cloudResult.url,
-            id: cloudResult.public_id,
-            provider: 'cloudinary',
-          })
-        );
+        res.end(JSON.stringify({
+          success: true,
+          url: cloudResult.url,
+          id: cloudResult.public_id,
+          provider: 'cloudinary',
+        }));
         return;
       }
+      throw new Error(cloudResult.error || 'Cloudinary did not return a valid HTTPS image URL.');
     } catch (e: any) {
-      console.warn('Cloudinary upload in api/upload-image note:', e?.message || e);
+      console.error('Cloudinary image upload failed:', e?.message || e);
+      res.statusCode = 503;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        success: false,
+        error: e?.message || 'Image upload failed. Please try again.',
+      }));
+      return;
     }
-
-    // Step 2: High-reliability Server Static Storage fallback (/uploads/<cleanFileName>)
-    const matches = data_url.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-    if (matches && matches[2]) {
-      const mime = matches[1];
-      const buffer = Buffer.from(matches[2], 'base64');
-      const ext = mime.includes('png') ? 'png' : (mime.includes('ico') || mime.includes('x-icon') || mime.includes('vnd.microsoft.icon')) ? 'ico' : mime.includes('webp') ? 'webp' : mime.includes('svg') ? 'svg' : 'jpg';
-      const cleanProdId = (product_id || 'prod').replace(/[^a-z0-9_-]/gi, '-');
-      const safeName = `${Date.now()}-${cleanProdId}.${ext}`;
-      const uploadDir = path.join(process.cwd(), 'public', 'uploads');
-      if (!fs.existsSync(uploadDir)) {
-        try { fs.mkdirSync(uploadDir, { recursive: true }); } catch {}
-      }
-      const filePath = path.join(uploadDir, safeName);
-      try {
-        fs.writeFileSync(filePath, buffer);
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(
-          JSON.stringify({
-            success: true,
-            url: `/uploads/${safeName}`,
-            id: safeName,
-            provider: 'local_storage',
-          })
-        );
-        return;
-      } catch (fileErr) {
-        console.warn('Disk write failed, falling back to data URL:', fileErr);
-      }
-    }
-
-    // Step 3: Resilient fallback
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(
-      JSON.stringify({
-        success: true,
-        url: data_url,
-        id: `upload-${Date.now()}`,
-        provider: 'embedded_fallback',
-      })
-    );
-    return;
   } catch (err: any) {
     console.error('Server upload error:', err);
     res.statusCode = 500;

@@ -1568,6 +1568,18 @@ function generateCloudinarySignature(
   return { signature, stringToSign };
 }
 
+// Accept only HTTPS URLs hosted by the configured Cloudinary account.
+function getValidatedCloudinaryUrl(value: unknown, cloudName: string): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'res.cloudinary.com') return null;
+    if (url.pathname.split('/')[1] !== cloudName) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
 // Secure server-side Cloudinary upload helper
 async function uploadToCloudinary(
   dataUrl: string,
@@ -1603,8 +1615,9 @@ async function uploadToCloudinary(
 
       const res = await fetch(endpoint, { method: 'POST', body: presetFormData });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data.secure_url) {
-        return { success: true, url: data.secure_url, public_id: data.public_id };
+      const secureUrl = getValidatedCloudinaryUrl(data.secure_url, cloudName);
+      if (res.ok && secureUrl) {
+        return { success: true, url: secureUrl, public_id: data.public_id };
       }
     } catch {
       // Fall through to authenticated upload
@@ -1640,10 +1653,11 @@ async function uploadToCloudinary(
     });
 
     const basicData = await basicRes.json().catch(() => ({}));
-    if (basicRes.ok && basicData.secure_url) {
+    const secureUrl = getValidatedCloudinaryUrl(basicData.secure_url, cloudName);
+    if (basicRes.ok && secureUrl) {
       return {
         success: true,
-        url: basicData.secure_url,
+        url: secureUrl,
         public_id: basicData.public_id,
       };
     }
@@ -1676,7 +1690,8 @@ async function uploadToCloudinary(
   });
 
   const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.secure_url) {
+  const secureUrl = getValidatedCloudinaryUrl(result.secure_url, cloudName);
+  if (!response.ok || !secureUrl) {
     const rawErrMsg = result.error?.message || `Cloudinary rejected upload (HTTP ${response.status}): ${JSON.stringify(result)}`;
     let errMsg = rawErrMsg;
     if (rawErrMsg.toLowerCase().includes('invalid signature')) {
@@ -1687,7 +1702,7 @@ async function uploadToCloudinary(
 
   return {
     success: true,
-    url: result.secure_url,
+    url: secureUrl,
     public_id: result.public_id,
   };
 }
@@ -1746,10 +1761,11 @@ app.post('/api/upload-image', express.json({ limit: '20mb' }), async (req, res) 
       }
     }
 
-    // Step 2: Attempt Cloudinary upload if credentials are provided (for non-favicon images)
+    // Non-favicon uploads must be stored on the configured HTTPS Cloudinary account.
     try {
       const cloudResult = await uploadToCloudinary(data_url, product_id);
-      if (cloudResult.success && cloudResult.url) {
+      if (cloudResult.success && cloudResult.url &&
+          getValidatedCloudinaryUrl(cloudResult.url, getCloudinaryCredentials().cloudName)) {
         return res.json({
           success: true,
           url: cloudResult.url,
@@ -1757,51 +1773,17 @@ app.post('/api/upload-image', express.json({ limit: '20mb' }), async (req, res) 
           provider: 'cloudinary',
         });
       }
+      return res.status(503).json({
+        success: false,
+        error: cloudResult.error || 'Image upload failed. A valid HTTPS Cloudinary URL was not returned.',
+      });
     } catch (e: any) {
-      console.warn('Cloudinary upload attempt note:', e?.message || e);
-    }
-
-    // Step 3: High-performance Image Compression & WebP Conversion (/uploads/<cleanFileName>.webp)
-    const matches = data_url.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
-    if (matches && matches[2]) {
-      const mime = matches[1];
-      const rawBuffer = Buffer.from(matches[2], 'base64');
-      const origExt = mime.includes('png') ? 'png' : (mime.includes('ico') || mime.includes('x-icon') || mime.includes('vnd.microsoft.icon')) ? 'ico' : mime.includes('webp') ? 'webp' : mime.includes('svg') ? 'svg' : 'jpg';
-
-      // Automatically compress and convert to lightweight WebP format (70-85% smaller)
-      const { buffer, ext, compressionRatio, isWebP } = await optimizeAndConvertToWebP(rawBuffer, origExt, {
-        maxWidth: 1440,
-        quality: 82,
-        convertToWebP: origExt !== 'ico' && origExt !== 'svg'
-      });
-
-      const cleanProdId = (product_id || 'prod').replace(/[^a-z0-9_-]/gi, '-');
-      const safeName = `${Date.now()}-${cleanProdId}.${ext}`;
-      const uploadDir = path.join(process.cwd(), 'public', 'uploads');
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-      const filePath = path.join(uploadDir, safeName);
-      fs.writeFileSync(filePath, buffer);
-
-      console.log(`[IMAGE_OPTIMIZER] Saved /uploads/${safeName} (${ext.toUpperCase()}) - Compressed by ${compressionRatio}`);
-
-      const serverUrl = `/uploads/${safeName}`;
-      return res.json({
-        success: true,
-        url: serverUrl,
-        id: safeName,
-        format: ext,
-        is_webp: isWebP,
-        compression_ratio: compressionRatio,
-        provider: 'local_storage',
+      console.error('Cloudinary upload failed:', e?.message || e);
+      return res.status(503).json({
+        success: false,
+        error: 'Image upload failed. Please check Cloudinary configuration and try again.',
       });
     }
-
-    return res.status(400).json({
-      success: false,
-      error: 'Failed to process image payload',
-    });
   } catch (err: any) {
     console.error('Server upload-image error:', err);
     res.status(500).json({ success: false, error: err.message || 'Server error' });

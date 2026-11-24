@@ -66,10 +66,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       onMouseEnter={handlePrefetch}
       onPointerEnter={handlePrefetch}
       onTouchStart={handlePrefetch}
-      className={`group bg-white rounded-2xl border ${isLowStock ? 'border-amber-300/80 hover:border-amber-400' : 'border-zinc-200/90'} overflow-hidden hover:shadow-lg transition-all duration-300 flex flex-col justify-between hover:-translate-y-0.5 h-full w-full min-w-0 cursor-pointer`}
+      className={`group bg-white rounded-2xl border ${isLowStock ? 'border-amber-300/80 hover:border-amber-400' : 'border-zinc-200/90'} overflow-hidden shadow-sm hover:shadow-lg hover:border-slate-300/80 transition-all duration-300 flex flex-col justify-between hover:-translate-y-0.5 h-full w-full min-w-0 cursor-pointer`}
     >
       {/* Product Image Area */}
-      <div className="relative aspect-square bg-zinc-50/50 border-b border-zinc-100 flex items-center justify-center p-2.5 xs:p-3 sm:p-4 overflow-hidden group/image w-full min-w-0">
+      <div className="relative aspect-square bg-white border-b border-zinc-100 flex items-center justify-center p-3 xs:p-3 sm:p-5 overflow-hidden group/image w-full min-w-0">
         <a
           href={fullProductUrl}
           onClick={handleProductLinkClick}
@@ -83,7 +83,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               alt={imageAlt}
               width={360}
               height={360}
-              className="max-w-full max-h-full w-auto h-auto object-contain group-hover/image:scale-105 transition-transform duration-300"
+              className="max-w-full max-h-full w-auto h-auto object-contain group-hover/image:scale-110 transition-transform duration-500"
               loading={isPriority ? "eager" : "lazy"}
               fetchPriority={isPriority ? "high" : "auto"}
               decoding="async"
@@ -222,7 +222,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </div>
 
       {/* Product Content Area */}
-      <div className="p-2.5 xs:p-3 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
+      <div className="p-3.5 xs:p-4 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
         <div className="min-w-0">
           {/* Brand, Category & SKU */}
           <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold text-zinc-500 uppercase tracking-wider mb-1 min-w-0">
@@ -296,7 +296,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <a
               href={fullProductUrl}
               onClick={handleProductLinkClick}
-              className="font-bold text-zinc-900 text-xs sm:text-sm line-clamp-2 min-h-[2rem] sm:min-h-[2.5rem] hover:text-emerald-700 transition-colors cursor-pointer block break-words"
+              className="font-bold text-slate-900 text-xs sm:text-sm line-clamp-2 min-h-[2rem] sm:min-h-[2.5rem] hover:text-sky-700 transition-colors cursor-pointer block break-words"
               title={`View ${product.name}`}
             >
               {product.name}
@@ -349,7 +349,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         {/* Pricing & Add to Cart button */}
         <div className="pt-1.5 min-w-0">
           <div className="flex flex-wrap items-baseline gap-1 sm:gap-2 mb-2 sm:mb-2.5 min-h-[24px]">
-            <span className="text-sm xs:text-base sm:text-lg font-black text-zinc-950">
+            <span className="text-lg xs:text-xl sm:text-2xl font-extrabold tracking-tight text-slate-950">
               ৳{finalPrice.toLocaleString('en-BD')}
             </span>
             {hasDiscount && (
@@ -364,7 +364,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               <button
                 type="button"
                 disabled={isOutOfStock}
-                onClick={() => onAddToCart(product)}
+                onClick={(e) => { e.stopPropagation(); onAddToCart(product); }}
                 aria-label={`Add ${product.name} to cart`}
                 className={`w-full h-9 sm:h-10 px-1 xs:px-1.5 sm:px-2 rounded-xl font-black text-[10.5px] xs:text-[11px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-all cursor-pointer shadow-xs active:scale-95 ${
                   isOutOfStock
@@ -393,7 +393,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               <button
                 type="button"
                 disabled={isOutOfStock}
-                onClick={() => onBuyNow(product)}
+                onClick={(e) => { e.stopPropagation(); onBuyNow(product); }}
                 aria-label={`Buy ${product.name} now`}
                 className={`w-full h-9 sm:h-10 px-1 xs:px-1.5 sm:px-2 rounded-xl font-black text-[10.5px] xs:text-[11px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-all cursor-pointer shadow-xs active:scale-98 ${
                   isOutOfStock
@@ -410,9 +410,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <button
               type="button"
               disabled={isOutOfStock}
-              onClick={() => onAddToCart(product)}
+              onClick={(e) => { e.stopPropagation(); onAddToCart(product); }}
               aria-label={`Add ${product.name} to shopping cart`}
-              className={`w-full min-h-[38px] sm:min-h-[44px] py-1.5 sm:py-2.5 px-2 xs:px-3 sm:px-4 rounded-xl font-bold text-[11px] xs:text-xs sm:text-sm flex items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer ${
+              className={`w-full min-h-[40px] sm:min-h-[46px] py-2 sm:py-2.5 px-2 xs:px-3 sm:px-4 rounded-xl font-extrabold text-[11px] xs:text-xs sm:text-sm flex items-center justify-center gap-1 sm:gap-2 transition-all cursor-pointer ${
                 isOutOfStock
                   ? "bg-zinc-100 text-zinc-400 cursor-not-allowed"
                   : isAdded
