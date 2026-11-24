@@ -295,9 +295,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [activeMegaMenu, allMegaMenuCategories]);
 
   return (
-    <header className="sticky top-0 z-40 bg-white shadow-xs border-b border-zinc-200/90 w-full max-w-full">
+    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-xl shadow-sm border-b border-zinc-200/80 w-full max-w-full">
       {/* 1. Slim Announcement / Top Bar matching screenshot */}
-      <div className="bg-[#0f172a] text-zinc-300 text-xs py-2 px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 w-full border-b border-zinc-800">
+      <div className="bg-slate-950 text-zinc-300 text-[11px] sm:text-xs py-2 px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 w-full border-b border-slate-800">
         <div className="max-w-[1720px] 2xl:max-w-[1840px] mx-auto flex items-center justify-between gap-3 w-full">
           <div className="flex items-center gap-2 text-[11px] sm:text-xs text-zinc-300 font-medium truncate">
             <Truck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -350,7 +350,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* 2. Main Marketplace Header: [Logo] [Search] [Login] [Wishlist] [Cart] */}
-      <div className="max-w-[1720px] 2xl:max-w-[1840px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 h-16 sm:h-20 flex items-center justify-between gap-3 sm:gap-6 w-full">
+      <div className="max-w-[1720px] 2xl:max-w-[1840px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 h-[68px] sm:h-[84px] flex items-center justify-between gap-3 sm:gap-6 w-full">
         {/* Logo & Store Name */}
         <button
           onClick={handleLogoClick}
@@ -384,7 +384,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               {(settings.store_name?.trim() || 'M').charAt(0).toUpperCase()}
             </div>
           )}
-          <span className="text-lg sm:text-2xl font-black tracking-tight text-zinc-950 group-hover:text-zinc-800 transition-colors truncate">
+          <span className="text-lg sm:text-2xl font-extrabold tracking-tight text-slate-950 group-hover:text-sky-700 transition-colors truncate">
             {settings.store_name || "Maxora Shop BD"}
           </span>
         </button>
@@ -408,7 +408,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   handleViewAllResults();
                 }
               }}
-              className="w-full bg-zinc-50 hover:bg-white focus:bg-white text-zinc-900 text-sm pl-4 pr-14 py-2.5 rounded-xl border border-zinc-200 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 focus:outline-none transition-all placeholder:text-zinc-400 shadow-2xs"
+              className="w-full bg-slate-50 hover:bg-white focus:bg-white text-slate-900 text-sm pl-5 pr-14 py-3 rounded-2xl border border-slate-200 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/10 focus:outline-none transition-all placeholder:text-slate-400 shadow-sm"
             />
             {searchQuery && (
               <button
@@ -532,7 +532,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Right utility items: [Login/Register] [Wishlist] [Cart] */}
-        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           {/* Mobile Search Toggle */}
           <button
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}
@@ -594,7 +594,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             id="cart-trigger-button"
             onClick={onOpenCart}
-            className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-zinc-800 hover:text-zinc-950 px-3 py-2 rounded-xl border border-zinc-200 hover:bg-zinc-50 transition-colors cursor-pointer relative"
+            className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 hover:text-sky-700 px-3 sm:px-4 py-2.5 rounded-xl border border-slate-200 hover:border-sky-200 hover:bg-sky-50/60 transition-all cursor-pointer relative"
             aria-label={`Shopping Cart (${cartCount} items)`}
           >
             <div className="relative">
@@ -609,10 +609,10 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* 3. Sub-Navigation Bar (Clean Dark Navy #0f172a with responsive horizontal scroll) */}
-      <div className="bg-[#0f172a] text-white text-xs font-semibold w-full border-t border-b border-slate-800/90 relative z-30 shadow-xs">
+      <div className="bg-slate-900 text-white text-xs font-semibold w-full border-t border-b border-slate-800 relative z-30 shadow-sm">
         <div
           ref={navContainerRef}
-          className="max-w-[1720px] 2xl:max-w-[1840px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 flex items-center gap-1.5 sm:gap-2 py-1.5 overflow-x-auto no-scrollbar scroll-smooth"
+          className="max-w-[1720px] 2xl:max-w-[1840px] mx-auto px-3 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 flex items-center gap-2 sm:gap-3 py-2 overflow-x-auto no-scrollbar scroll-smooth"
         >
           {/* 1. All Categories Button */}
           <button
@@ -698,7 +698,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       {mobileSearchOpen && (
         <div
           ref={mobileSearchContainerRef}
-          className="sm:hidden px-3 pb-3 pt-2 border-t border-zinc-150 bg-white animate-in slide-in-from-top-2 duration-200 relative shadow-md"
+          className="sm:hidden px-3 pb-4 pt-3 border-t border-slate-100 bg-white animate-in slide-in-from-top-2 duration-200 relative shadow-lg"
         >
           <div className="relative w-full">
             <input

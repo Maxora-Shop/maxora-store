@@ -829,35 +829,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setIsUploadingLogo(true);
       showToast('লোগো প্রসেস ও আপলোড হচ্ছে...', 'info');
 
-      // 1. Compress image to dataUrl
       const dataUrl = await compressAndReadImage(file);
       const isSvg = file.name.toLowerCase().endsWith('.svg') || file.type.includes('svg');
       const ext = isSvg ? 'svg' : 'png';
 
-      // 2. Upload to server backend (/api/upload-image)
-      let serverPath = dataUrl;
-      try {
-        const uploadRes = await fetch('/api/upload-image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            data_url: dataUrl,
-            filename: `logo-${Date.now()}.${ext}`,
-            product_id: 'logo',
-          }),
-        });
-        const uploadData = await uploadRes.json().catch(() => ({}));
-        if (uploadRes.ok && uploadData.success && uploadData.url) {
-          serverPath = uploadData.url;
-        }
-      } catch (uploadErr) {
-        console.warn('Backend logo upload note:', uploadErr);
+      const uploadRes = await fetch('/api/upload-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data_url: dataUrl,
+          filename: `logo-${Date.now()}.${ext}`,
+          product_id: 'logo',
+        }),
+      });
+
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || !uploadData.success || typeof uploadData.url !== 'string') {
+        throw new Error(uploadData.error || `Logo upload failed (HTTP ${uploadRes.status}).`);
       }
 
-      // 3. Update form state
+      const logoUrl = new URL(uploadData.url);
+      if (
+        logoUrl.protocol !== 'https:' ||
+        logoUrl.hostname !== 'res.cloudinary.com' ||
+        !logoUrl.pathname.split('/')[1]
+      ) {
+        throw new Error('শুধু HTTPS Cloudinary URL গ্রহণ করা হবে।');
+      }
+      const serverPath = logoUrl.toString();
+
       setSettingsForm((prev) => ({ ...prev, logo_url: serverPath }));
 
-      // 4. If no favicon is set yet, dynamically update head favicon to use this logo
       if (!settingsForm.favicon_url && typeof document !== 'undefined') {
         let link: HTMLLinkElement | null =
           (document.getElementById('dynamic-favicon') as HTMLLinkElement) ||
@@ -868,14 +870,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
       }
 
-      showToast('লোগো সফলভাবে আপলোড হয়েছে! পরিবর্তন স্থায়ী করতে নিচে "Save Settings" বাটনে চাপুন।', 'success');
+      showToast('লোগো সফলভাবে আপলোড হয়েছে! পরিবর্তন স্থায়ী করতে নিচে "Save Settings" বাটনে চাপুন।', 'success');
     } catch (err: any) {
-      showToast(err.message || 'লোগো ফাইল আপলোড করতে সমস্যা হয়েছে', 'error');
+      showToast(err.message || 'লোগো ফাইল আপলোড করতে সমস্যা হয়েছে', 'error');
     } finally {
       setIsUploadingLogo(false);
     }
   };
-
   const handleMainImageFileChange = async (file?: File | null) => {
     if (!file) return;
     setImageUploadError(null);

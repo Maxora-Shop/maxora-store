@@ -83,73 +83,73 @@ const PRESET_HOOKS = [
   {
     id: 'hot-offer',
     title: 'স্পেশাল অফার ও হট ডিল',
-    badge: '🔥 HOT OFFER',
-    icon: '🔥',
+    badge: ' HOT OFFER',
+    icon: '',
     borderColor: '#dc2626',
     bgColor: '#fef2f2',
     textColor: '#dc2626',
     bodyColor: '#7f1d1d',
-    defaultTitle: '🔥 স্পেশাল অফার ও সীমিত সময়ের হট ডিল!',
+    defaultTitle: ' স্পেশাল অফার ও সীমিত সময়ের হট ডিল!',
     defaultBody: 'আজই অর্ডার করুন এবং বিশেষ ডিসকাউন্ট মূল্যে আপনার পছন্দের পণ্যটি বুঝে নিন। স্টক সীমিত!',
   },
   {
     id: 'original-quality',
     title: '১০০% অরিজিনাল ও অথেনটিক',
-    badge: '⭐ 100% ORIGINAL',
-    icon: '⭐',
+    badge: ' 100% ORIGINAL',
+    icon: '',
     borderColor: '#059669',
     bgColor: '#ecfdf5',
     textColor: '#059669',
     bodyColor: '#065f46',
-    defaultTitle: '⭐ ১০০% আসল ও প্রিমিয়াম কোয়ালিটি নিশ্চিত',
+    defaultTitle: ' ১০০% আসল ও প্রিমিয়াম কোয়ালিটি নিশ্চিত',
     defaultBody: 'আমরা সরাসরি অফিশিয়াল সোর্স থেকে সংগৃহীত সেরা মানের অরিজিনাল পণ্য সরবরাহ করি। কোনো নকল বা কপি নেই।',
   },
   {
     id: 'super-speed',
     title: 'হাই পারফরম্যান্স ও সুপার পাওয়ার',
-    badge: '⚡ FAST SPEED',
-    icon: '⚡',
+    badge: ' FAST SPEED',
+    icon: '',
     borderColor: '#2563eb',
     bgColor: '#eff6ff',
     textColor: '#2563eb',
     bodyColor: '#1e40af',
-    defaultTitle: '⚡ সুপার ফাস্ট কার্যক্ষমতা ও লং-লাস্টিং পারফরম্যান্স',
+    defaultTitle: ' সুপার ফাস্ট কার্যক্ষমতা ও লং-লাস্টিং পারফরম্যান্স',
     defaultBody: 'আধুনিক প্রযুক্তিতে তৈরি দীর্ঘস্থায়ী ও নির্ভরযোগ্য পারফরম্যান্স যা আপনার দৈনন্দিন ব্যবহারে অসাধারণ স্বাচ্ছন্দ্য দিবে।',
   },
   {
     id: 'official-warranty',
     title: 'ওয়ারেন্টি ও রিপ্লেসমেন্ট গ্যারান্টি',
-    badge: '🛡️ WARRANTY',
-    icon: '🛡️',
+    badge: ' WARRANTY',
+    icon: '',
     borderColor: '#d97706',
     bgColor: '#fffbeb',
     textColor: '#b45309',
     bodyColor: '#78350f',
-    defaultTitle: '🛡️ অফিসিয়াল সার্ভিস ওয়ারেন্টি ও দ্রুত রিপ্লেসমেন্ট পলিসি',
+    defaultTitle: ' অফিসিয়াল সার্ভিস ওয়ারেন্টি ও দ্রুত রিপ্লেসমেন্ট পলিসি',
     defaultBody: 'পণ্য হাতে পেয়ে চেক করে নেওয়ার সুবিধা এবং যেকোনো অনাকাঙ্ক্ষিত সমস্যায় সার্বক্ষণিক কাস্টমার সাপোর্ট।',
   },
   {
     id: 'exclusive-features',
     title: 'প্রিমিয়াম ডিজাইন ও এক্সক্লুসিভ লুক',
-    badge: '💎 PREMIUM LUXURY',
-    icon: '💎',
+    badge: ' PREMIUM LUXURY',
+    icon: '',
     borderColor: '#7c3aed',
     bgColor: '#faf5ff',
     textColor: '#7c3aed',
     bodyColor: '#581c87',
-    defaultTitle: '💎 এক্সক্লুসিভ লাক্সারি ডিজাইন ও প্রিমিয়াম ফিনিশিং',
+    defaultTitle: ' এক্সক্লুসিভ লাক্সারি ডিজাইন ও প্রিমিয়াম ফিনিশিং',
     defaultBody: 'অভিজাত ফিনিশিং ও শক্তিশালী বিল্ড কোয়ালিটি যা সহজেই নজর কাড়বে এবং দীর্ঘস্থায়ী ব্যবহার নিশ্চিত করবে।',
   },
   {
     id: 'cash-on-delivery',
     title: 'ক্যাশ অন ডেলিভারি ও দ্রুত শিপিং',
-    badge: '🚚 FAST DELIVERY',
-    icon: '🚚',
+    badge: ' FAST DELIVERY',
+    icon: '',
     borderColor: '#16a34a',
     bgColor: '#f0fdf4',
     textColor: '#15803d',
     bodyColor: '#14532d',
-    defaultTitle: '🚚 সারাদেশে দ্রুত হোম ডেলিভারি ও ক্যাশ অন ডেলিভারি সুবিধা',
+    defaultTitle: ' সারাদেশে দ্রুত হোম ডেলিভারি ও ক্যাশ অন ডেলিভারি সুবিধা',
     defaultBody: 'পণ্য দেখে ও বুঝে মূল্য পরিশোধ করার পূর্ণ নিশ্চয়তা। কোনো প্রকার অগ্রিম পেমেন্টের ঝুঁকি নেই।',
   },
 ];
@@ -157,8 +157,8 @@ const PRESET_HOOKS = [
 export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps> = ({
   value,
   onChange,
-  label = 'Product Description (পণ্যের বিস্তারিত বিবরণ ও স্পেসিফিকেশন)',
-  placeholder = 'পণ্যটির আকর্ষণীয় বিবরণ, মূল হুক ও স্পেসিফিকেশন লিখুন...',
+  label = 'Product Description',
+  placeholder = 'Enter the product description, key highlights, and specifications...',
   className = '',
   productId,
   productName = '',
@@ -194,7 +194,6 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
 
   // Custom Hook Builder state
   const [showCustomHookModal, setShowCustomHookModal] = useState(false);
-  const [customHookEmoji, setCustomHookEmoji] = useState('🔥');
   const [customHookTitle, setCustomHookTitle] = useState('');
   const [customHookBody, setCustomHookBody] = useState('');
   const [customHookColor, setCustomHookColor] = useState('#dc2626');
@@ -355,7 +354,6 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
     const hookHtml = `
 <div style="background-color: #fafafa; border-left: 4px solid ${customHookColor}; border-radius: 14px; padding: 14px 18px; margin: 16px 0; box-shadow: 0 2px 8px rgba(0,0,0,0.03);">
   <div style="color: ${customHookColor}; font-weight: 800; font-size: 15px; margin-bottom: 5px; display: flex; align-items: center; gap: 8px;">
-    <span>${customHookEmoji || '🔥'}</span>
     <span>${customHookTitle.trim()}</span>
   </div>
   ${
@@ -376,7 +374,7 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
   // Insert image into description
   const handleInsertImage = () => {
     if (!selectedImageUrl.trim()) {
-      setUploadError('অনুগ্রহ করে একটি ছবি নির্বাচন করুন বা ইমেজ লিঙ্ক দিন');
+      setUploadError('Please select an image or provide an image URL.');
       return;
     }
 
@@ -437,7 +435,7 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
         setIsUploadingImage(false);
       };
       reader.onerror = () => {
-        setUploadError('ছবি আপলোড করা সম্ভব হয়নি। অন্য একটি ছবি চেষ্টা করুন।');
+        setUploadError('Image upload failed. Please try another image.');
         setIsUploadingImage(false);
       };
       reader.readAsDataURL(file);
@@ -454,7 +452,7 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
       tpl = `
 <div style="background-color: #fef2f2; border-left: 4px solid #dc2626; border-radius: 14px; padding: 14px 18px; margin: 16px 0;">
   <div style="color: #dc2626; font-weight: 800; font-size: 16px; margin-bottom: 4px;">
-    🔥 স্পেশাল অফার ও ১০০% অরিজিনাল পণ্য গ্যারান্টি!
+     স্পেশাল অফার ও ১০০% অরিজিনাল পণ্য গ্যারান্টি!
   </div>
   <div style="color: #7f1d1d; font-size: 13px; line-height: 1.6;">
     সেরা কোয়ালিটি এবং সরাসরি অথেনটিক ব্র্যান্ডের নিশ্চয়তা। আজই অর্ডার করুন বিশেষ ডিসকাউন্টে।
@@ -477,7 +475,7 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
 
 <div style="background-color: #ecfdf5; border-left: 4px solid #059669; border-radius: 14px; padding: 14px 18px; margin: 16px 0;">
   <div style="color: #059669; font-weight: 800; font-size: 15px; margin-bottom: 4px;">
-    🚚 ক্যাশ অন ডেলিভারি ও ওয়ারেন্টি পলিসি
+     ক্যাশ অন ডেলিভারি ও ওয়ারেন্টি পলিসি
   </div>
   <div style="color: #065f46; font-size: 13px; line-height: 1.6;">
     পণ্য হাতে পেয়ে দেখে মূল্য পরিশোধ করার সুবিধা। যেকোনো সমস্যায় দ্রুত কাস্টমার কেয়ার সার্ভিস।
@@ -488,7 +486,7 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
       tpl = `
 <div style="background-color: #faf5ff; border-left: 4px solid #7c3aed; border-radius: 14px; padding: 14px 18px; margin: 16px 0;">
   <div style="color: #7c3aed; font-weight: 800; font-size: 16px; margin-bottom: 4px;">
-    💎 কেন এই পণ্যটি অন্যদের চেয়ে সেরা?
+     কেন এই পণ্যটি অন্যদের চেয়ে সেরা?
   </div>
   <div style="color: #581c87; font-size: 13px; line-height: 1.6;">
     বাজারে প্রচলিত সাধারণ পণ্যের তুলনায় এটি অনেক বেশি শক্তিশালী, আকর্ষণীয় এবং দীর্ঘস্থায়ী।
@@ -525,25 +523,24 @@ export const RichTextDescriptionEditor: React.FC<RichTextDescriptionEditorProps>
 
     let hookColor = '#dc2626';
     let hookBg = '#fef2f2';
-    let hookTitle = `🔥 ${title} - সীমিত সময়ের স্পেশাল অফার!`;
+    let hookTitle = ` ${title} - সীমিত সময়ের স্পেশাল অফার!`;
     let hookBody = `সেরা কোয়ালিটি এবং অথেনটিক ব্র্যান্ডের ১০০% নিশ্চয়তা। দ্রুত অর্ডার করুন কারণ স্টক সীমিত!`;
 
     if (aiTone === 'luxury') {
       hookColor = '#7c3aed';
       hookBg = '#faf5ff';
-      hookTitle = `⭐ ${title} - এক্সক্লুসিভ লাক্সারি এডিশন`;
+      hookTitle = ` ${title} - এক্সক্লুসিভ লাক্সারি এডিশন`;
       hookBody = `আপনার ব্যক্তিত্ব ও দৈনন্দিন লাইফস্টাইলে যুক্ত করুন আভিজাত্যের নতুন মাত্রা।`;
     } else if (aiTone === 'technical') {
       hookColor = '#2563eb';
       hookBg = '#eff6ff';
-      hookTitle = `⚡ ${title} - আধুনিক টেকনোলজি ও পাওয়ারফুল পারফরম্যান্স`;
+      hookTitle = ` ${title} - আধুনিক টেকনোলজি ও পাওয়ারফুল পারফরম্যান্স`;
       hookBody = `সর্বাধুনিক প্রযুক্তি ও টেকসই উপাদানে তৈরি। কোনো রকম ল্যাগ ছাড়া নির্ভরযোগ্য সাপোর্ট।`;
     }
 
     const generated = `
 <div style="background-color: ${hookBg}; border-left: 4px solid ${hookColor}; border-radius: 14px; padding: 14px 18px; margin: 16px 0; box-shadow: 0 2px 8px rgba(0,0,0,0.02);">
   <div style="color: ${hookColor}; font-weight: 800; font-size: 15px; margin-bottom: 5px; display: flex; align-items: center; gap: 8px;">
-    <span>${aiTone === 'luxury' ? '⭐' : aiTone === 'technical' ? '⚡' : '🔥'}</span>
     <span>${hookTitle}</span>
   </div>
   <div style="color: #27272a; font-size: 13px; line-height: 1.7; font-weight: 500;">
@@ -575,7 +572,6 @@ ${featuresList
 
 <div style="background-color: #ecfdf5; border-left: 4px solid #059669; border-radius: 14px; padding: 14px 18px; margin: 16px 0;">
   <div style="color: #059669; font-weight: 800; font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
-    <span>🚚</span>
     <span>ক্যাশ অন ডেলিভারি ও নিশ্চিন্ত কেনাকাটা</span>
   </div>
   <div style="color: #065f46; font-size: 13px; line-height: 1.6;">
@@ -610,7 +606,7 @@ ${featuresList
           </label>
           <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 flex items-center gap-1">
             <Sparkles className="w-3 h-3 text-emerald-600" />
-            <span>প্রিমিয়াম হুক ও ইমেজ এডিটর</span>
+            <span>Premium Hook & Image Editor</span>
           </span>
         </div>
 
@@ -626,10 +622,10 @@ ${featuresList
                 setShowHighlightPicker(false);
               }}
               className="flex items-center gap-1.5 text-xs font-black text-red-700 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-xl border border-red-200 transition-all shadow-2xs cursor-pointer active:scale-95"
-              title="বোল্ড কালার হুক যুক্ত করুন"
+              title="Add a Bold Color Hook"
             >
               <Flame className="w-3.5 h-3.5 text-red-600 fill-red-500" />
-              <span>🔥 মূল হুক যোগ করুন</span>
+              <span> Add Main Hook</span>
             </button>
 
             {/* Hook Dropdown Menu */}
@@ -638,7 +634,7 @@ ${featuresList
                 <div className="flex items-center justify-between border-b border-zinc-100 pb-2">
                   <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900">
                     <Flame className="w-4 h-4 text-red-600" />
-                    <span>প্রিমিয়াম হুক ও হাইলাইট বক্স</span>
+                    <span>Premium Hooks & Highlight Boxes</span>
                   </div>
                   <button
                     type="button"
@@ -650,7 +646,7 @@ ${featuresList
                 </div>
 
                 <p className="text-[11px] text-zinc-500 font-medium">
-                  পণ্য বিক্রির মূল আকর্ষণ (Hook) হাইলাইট করতে যেকোনো একটি প্রিসেট হুক নির্বাচন করুন:
+                  Choose a preset hook to highlight the key selling point of your product:
                 </p>
 
                 <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
@@ -703,7 +699,7 @@ ${featuresList
                     className="w-full flex items-center justify-center gap-1.5 text-xs font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 py-2 rounded-xl transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5 text-zinc-600" />
-                    <span>নিজস্ব কাস্টম হুক বক্স তৈরি করুন</span>
+                    <span>Create a Custom Hook Box</span>
                   </button>
                 </div>
               </div>
@@ -719,10 +715,10 @@ ${featuresList
               setShowTemplateMenu(false);
             }}
             className="flex items-center gap-1.5 text-xs font-black text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-xl border border-blue-200 transition-all shadow-2xs cursor-pointer active:scale-95"
-            title="ডেসক্রিপশনে আলাদা প্রোডাক্টের ছবি যুক্ত করুন"
+            title="Add Product Images to the Description"
           >
             <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-            <span>📷 ছবি যোগ করুন</span>
+            <span>📷 Add Image</span>
           </button>
 
           {/* Templates Menu */}
@@ -736,16 +732,16 @@ ${featuresList
                 setShowHighlightPicker(false);
               }}
               className="flex items-center gap-1 text-xs font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 px-2.5 py-1.5 rounded-xl border border-purple-200 transition-all shadow-2xs cursor-pointer"
-              title="রেডিমেড প্রফেশনাল ডেসক্রিপশন ফরম্যাট"
+              title="Ready-Made Professional Description Formats"
             >
               <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-              <span>টেমপ্লেট</span>
+              <span>Templates</span>
             </button>
 
             {showTemplateMenu && (
               <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-zinc-200 rounded-2xl shadow-2xl z-40 p-2.5 space-y-1 animate-in fade-in zoom-in-95 duration-100">
                 <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 px-2 py-1">
-                  রেডিমেড ফরম্যাট নির্বাচন করুন
+                  Choose a Ready-Made Format
                 </div>
                 <button
                   type="button"
@@ -754,9 +750,9 @@ ${featuresList
                 >
                   <span className="text-base">🌟</span>
                   <div>
-                    <p className="text-xs font-black text-zinc-900">সম্পূর্ণ প্রিমিয়াম ডেসক্রিপশন</p>
+                    <p className="text-xs font-black text-zinc-900">Complete Premium Description</p>
                     <p className="text-[10px] text-zinc-500">
-                      হুক + পণ্য পরিচিতি + মূল ফিচার + স্পেসিফিকেশন
+                      Hook + Product Overview + Key Features + Specifications
                     </p>
                   </div>
                 </button>
@@ -766,10 +762,9 @@ ${featuresList
                   onClick={() => insertLayoutTemplate('features')}
                   className="w-full text-left p-2 rounded-xl hover:bg-purple-50 transition-colors flex items-start gap-2 cursor-pointer"
                 >
-                  <span className="text-base">💎</span>
                   <div>
-                    <p className="text-xs font-black text-zinc-900">ফিচার ও আকর্ষণীয় হাইলাইটস</p>
-                    <p className="text-[10px] text-zinc-500">বোল্ড কালার পয়েন্ট এবং এক্সক্লুসিভ বেনিফিট</p>
+                    <p className="text-xs font-black text-zinc-900">Features & Key Highlights</p>
+                    <p className="text-[10px] text-zinc-500">Bold Color Points and Exclusive Benefits</p>
                   </div>
                 </button>
 
@@ -778,10 +773,9 @@ ${featuresList
                   onClick={() => insertLayoutTemplate('tech')}
                   className="w-full text-left p-2 rounded-xl hover:bg-purple-50 transition-colors flex items-start gap-2 cursor-pointer"
                 >
-                  <span className="text-base">⚡</span>
                   <div>
-                    <p className="text-xs font-black text-zinc-900">স্পেসিফিকেশন ও টেকনিক্যাল চার্ট</p>
-                    <p className="text-[10px] text-zinc-500">মডেল, ব্যাটারি ব্যাকআপ, বক্স কনটেন্ট</p>
+                    <p className="text-xs font-black text-zinc-900">Specifications & Technical Details</p>
+                    <p className="text-[10px] text-zinc-500">Model, Battery Backup, and Box Contents</p>
                   </div>
                 </button>
               </div>
@@ -802,10 +796,10 @@ ${featuresList
               }
             }}
             className="flex items-center gap-1.5 text-xs font-black text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-300 transition-all shadow-2xs cursor-pointer active:scale-95"
-            title="AI Assistant দিয়ে স্বয়ংক্রিয়ভাবে আকর্ষণীয় বিবরণ ও হুক লিখুন"
+            title="Generate engaging descriptions and hooks automatically with AI Assistant"
           >
             <Bot className="w-3.5 h-3.5 text-emerald-600" />
-            <span>🤖 AI অ্যাসিস্ট্যান্ট</span>
+            <span>🤖 AI Assistant</span>
           </button>
 
           {/* View Modes: Visual vs HTML vs Live Storefront Preview */}
@@ -820,7 +814,7 @@ ${featuresList
               }`}
             >
               <Eye className="w-3 h-3" />
-              <span>ভিজ্যুয়াল</span>
+              <span>Visual</span>
             </button>
             <button
               type="button"
@@ -842,10 +836,10 @@ ${featuresList
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-zinc-500 hover:text-zinc-800'
               }`}
-              title="কাস্টমার যেভাবে পেজে দেখবে তা লাইভ দেখুন"
+              title="Preview how customers will see the page"
             >
               <ExternalLink className="w-3 h-3" />
-              <span>প্রিভিউ</span>
+              <span>Preview</span>
             </button>
           </div>
 
@@ -854,7 +848,7 @@ ${featuresList
             type="button"
             onClick={() => setIsFullscreen(!isFullscreen)}
             className="p-1.5 text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-xl transition-colors cursor-pointer"
-            title={isFullscreen ? 'ফুলস্ক্রিন বন্ধ করুন' : 'ফুলস্ক্রিনে বড় করুন'}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Expand to Fullscreen'}
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -873,7 +867,7 @@ ${featuresList
                 handleFormatBlock('<h2>');
               }}
               className="px-2 py-1 text-xs font-black hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors flex items-center gap-0.5 cursor-pointer"
-              title="প্রধান টাইটেল (বড় হেডিং)"
+              title="Main Title (Large Heading)"
             >
               <Heading2 className="w-3.5 h-3.5 text-zinc-700" />
               <span className="text-[11px]">Title</span>
@@ -885,7 +879,7 @@ ${featuresList
                 handleFormatBlock('<h3>');
               }}
               className="px-2 py-1 text-xs font-bold hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors flex items-center gap-0.5 cursor-pointer"
-              title="সাব-টাইটেল (মাঝারি হেডিং)"
+              title="Subtitle (Medium Heading)"
             >
               <Heading3 className="w-3.5 h-3.5 text-zinc-700" />
               <span className="text-[11px]">Sub</span>
@@ -897,7 +891,7 @@ ${featuresList
                 handleFormatBlock('<p>');
               }}
               className="px-2 py-1 text-[11px] font-semibold hover:bg-zinc-100 rounded-lg text-zinc-600 transition-colors cursor-pointer"
-              title="স্বাভাবিক প্যারাগ্রাফ"
+              title="Normal Paragraph"
             >
               P
             </button>
@@ -914,7 +908,7 @@ ${featuresList
                 execCmd('bold');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg font-black text-xs text-zinc-950 transition-colors cursor-pointer"
-              title="Bold (বোল্ড / গাঢ় লেখা)"
+              title="Bold"
             >
               <Bold className="w-3.5 h-3.5 stroke-[2.5]" />
             </button>
@@ -925,7 +919,7 @@ ${featuresList
                 execCmd('italic');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg italic text-xs text-zinc-800 transition-colors cursor-pointer"
-              title="Italic (বাঁকা লেখা)"
+              title="Italic"
             >
               <Italic className="w-3.5 h-3.5" />
             </button>
@@ -936,7 +930,7 @@ ${featuresList
                 execCmd('underline');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg underline text-xs text-zinc-800 transition-colors cursor-pointer"
-              title="Underline (নিচে দাগ)"
+              title="Underline"
             >
               <Underline className="w-3.5 h-3.5" />
             </button>
@@ -955,7 +949,7 @@ ${featuresList
 
           <div className="w-px h-5 bg-zinc-200 mx-0.5" />
 
-          {/* BOLD COLOR PICKER (মেইন হুক কালার বাটন) */}
+          {/* BOLD COLOR PICKER (MAIN HOOK COLOR BUTTON) */}
           <div className="relative">
             <button
               type="button"
@@ -970,10 +964,10 @@ ${featuresList
                   ? 'bg-rose-50 border-rose-300 text-rose-700 shadow-xs'
                   : 'bg-white border-zinc-200 hover:bg-zinc-100 text-zinc-800 shadow-2xs'
               }`}
-              title="লেখাকে বোল্ড ও কালারফুল করুন (Bold Hook Color)"
+              title="Make text bold and colorful (Bold Hook Color)"
             >
               <Palette className="w-3.5 h-3.5 text-rose-600" />
-              <span className="text-[11px] font-black">বোল্ড কালার</span>
+              <span className="text-[11px] font-black">Bold Color</span>
               <span
                 className="w-2.5 h-2.5 rounded-full border border-zinc-300"
                 style={{ backgroundColor: customColor }}
@@ -985,7 +979,7 @@ ${featuresList
               <div className="absolute top-full left-0 mt-1.5 p-3 bg-white border border-zinc-200 rounded-2xl shadow-xl z-40 min-w-[240px] animate-in fade-in zoom-in-95 duration-100 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                    হুক কালার নির্বাচন করুন (Bold + Color)
+                    Choose Hook Color (Bold + Color)
                   </span>
                   <button
                     type="button"
@@ -1021,7 +1015,7 @@ ${featuresList
                 </div>
 
                 <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-zinc-700">কাস্টম কালার:</span>
+                  <span className="text-[11px] font-bold text-zinc-700">Custom Color:</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="color"
@@ -1057,10 +1051,10 @@ ${featuresList
                   ? 'bg-amber-50 border-amber-300 text-amber-700 shadow-xs'
                   : 'bg-white border-zinc-200 hover:bg-zinc-100 text-zinc-800 shadow-2xs'
               }`}
-              title="লেখা হাইলাইট করুন (Highlight Background)"
+              title="Highlight Text (Highlight Background)"
             >
               <Highlighter className="w-3.5 h-3.5 text-amber-600" />
-              <span className="text-[11px] font-black">হাইলাইটার</span>
+              <span className="text-[11px] font-black">Highlighter</span>
               <span
                 className="w-2.5 h-2.5 rounded-full border border-zinc-300"
                 style={{ backgroundColor: customHighlight }}
@@ -1071,7 +1065,7 @@ ${featuresList
               <div className="absolute top-full left-0 mt-1.5 p-3 bg-white border border-zinc-200 rounded-2xl shadow-xl z-40 min-w-[220px] animate-in fade-in zoom-in-95 duration-100 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
-                    হাইলাইটার ব্যাকগ্রাউন্ড
+                    Highlighter Background
                   </span>
                   <button
                     type="button"
@@ -1100,13 +1094,13 @@ ${featuresList
                       style={{ backgroundColor: h.value }}
                       title={h.label}
                     >
-                      {h.value === 'transparent' ? '✕' : ''}
+                      {h.value === 'transparent' ? '' : ''}
                     </button>
                   ))}
                 </div>
 
                 <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-zinc-700">কাস্টম হাইলাইট:</span>
+                  <span className="text-[11px] font-bold text-zinc-700">Custom Highlight:</span>
                   <input
                     type="color"
                     value={customHighlight}
@@ -1133,7 +1127,7 @@ ${featuresList
                 execCmd('insertUnorderedList');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors cursor-pointer"
-              title="বুলেট পয়েন্ট তালিকা (Bullet List)"
+              title="Bullet List"
             >
               <List className="w-3.5 h-3.5" />
             </button>
@@ -1144,7 +1138,7 @@ ${featuresList
                 execCmd('insertOrderedList');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors cursor-pointer"
-              title="নাম্বারযুক্ত পয়েন্ট তালিকা (Numbered List)"
+              title="Numbered List"
             >
               <ListOrdered className="w-3.5 h-3.5" />
             </button>
@@ -1161,7 +1155,7 @@ ${featuresList
                 execCmd('justifyLeft');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors cursor-pointer"
-              title="বামে সাজান (Align Left)"
+              title="Align Left"
             >
               <AlignLeft className="w-3.5 h-3.5" />
             </button>
@@ -1172,7 +1166,7 @@ ${featuresList
                 execCmd('justifyCenter');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors cursor-pointer"
-              title="মাঝখানে সাজান (Align Center)"
+              title="Align Center"
             >
               <AlignCenter className="w-3.5 h-3.5" />
             </button>
@@ -1183,7 +1177,7 @@ ${featuresList
                 execCmd('justifyRight');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-800 transition-colors cursor-pointer"
-              title="ডানে সাজান (Align Right)"
+              title="Align Right"
             >
               <AlignRight className="w-3.5 h-3.5" />
             </button>
@@ -1201,7 +1195,7 @@ ${featuresList
               );
             }}
             className="p-1.5 hover:bg-zinc-100 rounded-xl text-zinc-700 transition-colors cursor-pointer bg-white border border-zinc-200 shadow-2xs"
-            title="বিভাজক রেখা যোগ করুন (Divider Line)"
+            title="Add Divider Line"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -1215,7 +1209,7 @@ ${featuresList
                 execCmd('undo');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-600 transition-colors cursor-pointer"
-              title="পূর্বাবস্থায় ফেরান (Undo)"
+              title="Undo"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -1226,7 +1220,7 @@ ${featuresList
                 execCmd('redo');
               }}
               className="p-1.5 hover:bg-zinc-100 rounded-lg text-zinc-600 transition-colors cursor-pointer"
-              title="পুনরায় করুন (Redo)"
+              title="Redo"
             >
               <RotateCw className="w-3.5 h-3.5" />
             </button>
@@ -1239,7 +1233,7 @@ ${featuresList
                 execCmd('removeFormat');
               }}
               className="p-1.5 hover:bg-zinc-200/80 rounded-xl text-zinc-500 hover:text-zinc-900 transition-colors cursor-pointer ml-1"
-              title="ফরম্যাট মুছুন (Clear Formatting)"
+              title="Clear Formatting"
             >
               <Eraser className="w-3.5 h-3.5" />
             </button>
@@ -1270,11 +1264,11 @@ ${featuresList
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
                   <span className="text-xs font-black text-zinc-800 uppercase tracking-wider">
-                    Storefront Live Preview (গ্রাহক যেভাবে দেখবে)
+                    Storefront Live Preview (Customer View)
                   </span>
                 </div>
                 <span className="text-[11px] font-bold text-zinc-400">
-                  {embeddedImagesCount} টি ছবি এম্বেড করা আছে
+                  {embeddedImagesCount} embedded images
                 </span>
               </div>
 
@@ -1289,7 +1283,7 @@ ${featuresList
                 />
               ) : (
                 <div className="text-center py-12 text-zinc-400 text-xs font-medium">
-                  এখনও কোনো বিবরণ লেখা হয়নি। ভিজ্যুয়াল মোডে গিয়ে বিবরণ ও হুক লিখুন।
+                  No description yet. Switch to Visual Mode to add a description and hooks.
                 </div>
               )}
             </div>
@@ -1323,19 +1317,19 @@ ${featuresList
         <div className="bg-zinc-50 border-t border-zinc-200 px-4 py-2 flex items-center justify-between text-[11px] text-zinc-500 font-medium flex-wrap gap-2">
           <div className="flex items-center gap-3">
             <span>
-              শব্দ সংখ্যা: <strong className="text-zinc-800">{wordCount}</strong>
+              Word Count: <strong className="text-zinc-800">{wordCount}</strong>
             </span>
             <span>
-              অক্ষর: <strong className="text-zinc-800">{charCount}</strong>
+              Characters: <strong className="text-zinc-800">{charCount}</strong>
             </span>
             <span>
-              ছবি সংখ্যা: <strong className="text-blue-700">{embeddedImagesCount}</strong>
+              Image Count: <strong className="text-blue-700">{embeddedImagesCount}</strong>
             </span>
           </div>
 
           <div className="flex items-center gap-3 text-[11px] text-zinc-500">
             <span className="hidden sm:inline text-zinc-400">
-              💡 টিপস: গুরুত্বপূর্ণ টেক্সট সিলেক্ট করে ‘বোল্ড কালার’ বা ‘🔥 মূল হুক’ বাটনে চাপুন।
+               Tip: Select important text and click Bold Color or  Main Hook.
             </span>
             {isFullscreen && (
               <button
@@ -1343,7 +1337,7 @@ ${featuresList
                 onClick={() => setIsFullscreen(false)}
                 className="text-emerald-700 font-black hover:underline cursor-pointer"
               >
-                ফুলস্ক্রিন বন্ধ করুন
+                Exit Fullscreen
               </button>
             )}
           </div>
@@ -1362,10 +1356,10 @@ ${featuresList
                 </div>
                 <div>
                   <h3 className="text-sm font-black text-zinc-900">
-                    বিবরণের ভেতর প্রোডাক্টের ছবি যোগ করুন
+                    Add Product Images to Description
                   </h3>
                   <p className="text-[11px] text-zinc-500">
-                    আপলোড করুন, বিদ্যমান ছবি বাছুন অথবা সরাসরি লিঙ্ক দিন
+                    Upload, select existing images, or provide a direct URL
                   </p>
                 </div>
               </div>
@@ -1393,7 +1387,7 @@ ${featuresList
                 }`}
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>ফাইল আপলোড</span>
+                <span>Upload File</span>
               </button>
 
               {existingImages.length > 0 && (
@@ -1407,7 +1401,7 @@ ${featuresList
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>প্রোডাক্টের ছবিসমূহ ({existingImages.length})</span>
+                  <span>Product Images ({existingImages.length})</span>
                 </button>
               )}
 
@@ -1421,7 +1415,7 @@ ${featuresList
                 }`}
               >
                 <LinkIcon className="w-3.5 h-3.5" />
-                <span>ইমেজ লিঙ্ক (URL)</span>
+                <span>Image URL</span>
               </button>
             </div>
 
@@ -1436,7 +1430,7 @@ ${featuresList
                     onClick={() => setUploadError(null)}
                     className="text-red-500 hover:text-red-800"
                   >
-                    ✕
+
                   </button>
                 </div>
               )}
@@ -1465,7 +1459,7 @@ ${featuresList
                     {isUploadingImage ? (
                       <div className="flex flex-col items-center gap-2 py-4">
                         <div className="w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-                        <p className="text-xs font-bold text-blue-700">ছবি প্রসেস ও অপ্টিমাইজ হচ্ছে...</p>
+                        <p className="text-xs font-bold text-blue-700">Processing and optimizing image...</p>
                       </div>
                     ) : selectedImageUrl ? (
                       <div className="space-y-2">
@@ -1475,7 +1469,7 @@ ${featuresList
                           className="w-full max-h-48 object-contain rounded-xl mx-auto border border-zinc-200"
                         />
                         <p className="text-xs font-bold text-emerald-700">
-                          ✓ ছবি সফলভাবে প্রস্তুত হয়েছে! ক্লিক করে পরিবর্তন করতে পারেন।
+                           Image is ready! Click to edit.
                         </p>
                       </div>
                     ) : (
@@ -1484,10 +1478,10 @@ ${featuresList
                           <Upload className="w-5 h-5" />
                         </div>
                         <p className="text-xs font-black text-zinc-800">
-                          কম্পিউটার বা মোবাইল থেকে ছবি সিলেক্ট করুন
+                          Select an image from your computer or mobile device
                         </p>
                         <p className="text-[11px] text-zinc-400">
-                          JPEG, PNG, WebP ইত্যাদি (স্বয়ংক্রিয়ভাবে কম্প্রেস হবে)
+                          JPEG, PNG, WebP, etc. (automatically compressed)
                         </p>
                       </div>
                     )}
@@ -1499,7 +1493,7 @@ ${featuresList
               {imageModalTab === 'existing' && (
                 <div className="space-y-2">
                   <p className="text-xs font-bold text-zinc-600">
-                    এই প্রোডাক্টে ইতোমধ্যে যুক্ত করা ছবি থেকে সিলেক্ট করুন:
+                    Select from images already added to this product:
                   </p>
                   <div className="grid grid-cols-3 gap-2.5 max-h-56 overflow-y-auto p-1">
                     {existingImages.map((img, idx) => (
@@ -1520,7 +1514,7 @@ ${featuresList
                         />
                         {selectedImageUrl === img && (
                           <div className="absolute top-1 right-1 w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] shadow-sm">
-                            ✓
+
                           </div>
                         )}
                       </button>
@@ -1533,7 +1527,7 @@ ${featuresList
               {imageModalTab === 'url' && (
                 <div className="space-y-2.5">
                   <label className="block text-xs font-bold text-zinc-700">
-                    ইমেজ লিঙ্ক বা অনলাইন URL পেস্ট করুন:
+                    Paste an image link or online URL:
                   </label>
                   <input
                     type="url"
@@ -1548,7 +1542,7 @@ ${featuresList
                         src={selectedImageUrl}
                         alt="URL Preview"
                         className="w-14 h-14 object-cover rounded-lg border border-zinc-200 shrink-0"
-                        onError={() => setUploadError('ইমেজ লিঙ্কটি সঠিক নয় বা লোড হচ্ছে না')}
+                        onError={() => setUploadError('Invalid image URL or image failed to load')}
                       />
                       <div className="min-w-0 flex-1 text-[11px] text-zinc-500 truncate">
                         {selectedImageUrl}
@@ -1565,33 +1559,33 @@ ${featuresList
                     {/* Width sizing */}
                     <div>
                       <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                        ছবির সাইজ (Width):
+                        Image Width:
                       </label>
                       <select
                         value={imageWidth}
                         onChange={(e) => setImageWidth(e.target.value as any)}
                         className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-zinc-300 bg-white font-medium focus:outline-none"
                       >
-                        <option value="100%">বড় (100% Full Width)</option>
-                        <option value="80%">মাঝারি (80% Width)</option>
-                        <option value="60%">কমপ্যাক্ট (60% Width)</option>
-                        <option value="40%">ছোট (40% Width)</option>
+                        <option value="100%">Large (100% Full Width)</option>
+                        <option value="80%">Medium (80% Width)</option>
+                        <option value="60%">Compact (60% Width)</option>
+                        <option value="40%">Small (40% Width)</option>
                       </select>
                     </div>
 
                     {/* Alignment */}
                     <div>
                       <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                        পজিশন (Alignment):
+                        Position (Alignment):
                       </label>
                       <select
                         value={imageAlignment}
                         onChange={(e) => setImageAlignment(e.target.value as any)}
                         className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-zinc-300 bg-white font-medium focus:outline-none"
                       >
-                        <option value="center">মাঝখানে (Center)</option>
-                        <option value="left">বামে (Left Float)</option>
-                        <option value="right">ডানে (Right Float)</option>
+                        <option value="center">Center</option>
+                        <option value="left">Left (Float)</option>
+                        <option value="right">Right (Float)</option>
                       </select>
                     </div>
                   </div>
@@ -1599,13 +1593,13 @@ ${featuresList
                   {/* Caption Input */}
                   <div>
                     <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                      ছবির ক্যাপশন / বিবরণ (ঐচ্ছিক):
+                      Image Caption / Description (Optional):
                     </label>
                     <input
                       type="text"
                       value={imageCaption}
                       onChange={(e) => setImageCaption(e.target.value)}
-                      placeholder="যেমন: পণ্যটির আসল লুক ও প্যাকেজিং ভিউ"
+                      placeholder="e.g. Product appearance and packaging view"
                       className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-300 focus:outline-none focus:ring-2 focus:ring-blue-500 font-sans"
                     />
                   </div>
@@ -1623,7 +1617,7 @@ ${featuresList
                 }}
                 className="px-4 py-2 text-xs font-bold text-zinc-600 hover:text-zinc-900 transition-colors cursor-pointer"
               >
-                বাতিল করুন
+                Cancel
               </button>
 
               <button
@@ -1633,7 +1627,7 @@ ${featuresList
                 className="flex items-center gap-1.5 px-5 py-2.5 text-xs font-black text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all shadow-md cursor-pointer active:scale-95"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>ইনসার্ট করুন (Insert Image)</span>
+                <span>Insert Image</span>
               </button>
             </div>
           </div>
@@ -1646,11 +1640,11 @@ ${featuresList
           <div className="bg-white rounded-3xl max-w-md w-full border border-zinc-200 shadow-2xl overflow-hidden flex flex-col">
             <div className="p-4 sm:p-5 border-b border-zinc-100 flex items-center justify-between bg-zinc-50/50">
               <div className="flex items-center gap-2">
-                <span className="text-xl">{customHookEmoji}</span>
+
                 <div>
-                  <h3 className="text-sm font-black text-zinc-900">কাস্টম হুক বক্স তৈরি করুন</h3>
+                  <h3 className="text-sm font-black text-zinc-900">Create Custom Hook Box</h3>
                   <p className="text-[11px] text-zinc-500">
-                    আকর্ষণীয় হুক পয়েন্ট তৈরি করে গ্রাহকের দৃষ্টি আকর্ষণ করুন
+                    Create engaging hook points to capture customer attention
                   </p>
                 </div>
               </div>
@@ -1664,33 +1658,11 @@ ${featuresList
             </div>
 
             <div className="p-4 sm:p-5 space-y-3.5">
-              {/* Emoji Selector */}
-              <div>
-                <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                  আইকন / ইমোজি:
-                </label>
-                <div className="flex items-center gap-2 flex-wrap">
-                  {['🔥', '⭐', '⚡', '💎', '🎯', '🚀', '💡', '🛡️', '🚚', '✅'].map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => setCustomHookEmoji(em)}
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center text-base transition-transform cursor-pointer ${
-                        customHookEmoji === em
-                          ? 'bg-zinc-900 text-white scale-110 shadow-xs'
-                          : 'bg-zinc-100 hover:bg-zinc-200'
-                      }`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              </div>
 
               {/* Hook Color */}
               <div>
                 <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                  হুক সাইড বর্ডার কালার:
+                  Hook Side Border Color:
                 </label>
                 <div className="flex items-center gap-2 flex-wrap">
                   {BOLD_TEXT_COLORS.map((c) => (
@@ -1713,13 +1685,13 @@ ${featuresList
               {/* Hook Title */}
               <div>
                 <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                  হুক টাইটেল (Main Hook Title): <span className="text-red-500">*</span>
+                  Hook Title (Main Hook Title): <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
                   value={customHookTitle}
                   onChange={(e) => setCustomHookTitle(e.target.value)}
-                  placeholder="যেমন: ৭ দিনের মধ্যে কোনো সন্তুষ্টি না হলে মানিব্যাক গ্যারান্টি!"
+                  placeholder="e.g. Money-back guarantee within 7 days if not satisfied!"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-300 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-black"
                 />
               </div>
@@ -1727,12 +1699,12 @@ ${featuresList
               {/* Hook Body */}
               <div>
                 <label className="block text-[11px] font-black text-zinc-700 mb-1">
-                  বিস্তারিত বিবরণ (ঐচ্ছিক):
+                  Detailed Description (Optional):
                 </label>
                 <textarea
                   value={customHookBody}
                   onChange={(e) => setCustomHookBody(e.target.value)}
-                  placeholder="সংক্ষেপে মূল কারণ বা গ্রাহকের বাড়তি সুবিধা ব্যাখ্যা করুন..."
+                  placeholder="Briefly explain the main reason or additional customer benefits..."
                   rows={2}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-zinc-300 focus:outline-none focus:ring-2 focus:ring-zinc-900 font-sans leading-relaxed resize-none"
                 />
@@ -1751,7 +1723,6 @@ ${featuresList
                     className="font-black flex items-center gap-2 mb-1"
                     style={{ color: customHookColor }}
                   >
-                    <span>{customHookEmoji}</span>
                     <span>{customHookTitle}</span>
                   </div>
                   {customHookBody && (
@@ -1769,7 +1740,7 @@ ${featuresList
                 onClick={() => setShowCustomHookModal(false)}
                 className="px-4 py-2 text-xs font-bold text-zinc-600 hover:text-zinc-900"
               >
-                বাতিল
+                Cancel
               </button>
               <button
                 type="button"
@@ -1778,7 +1749,7 @@ ${featuresList
                 className="flex items-center gap-1.5 px-5 py-2.5 text-xs font-black text-white bg-zinc-900 hover:bg-black disabled:opacity-50 rounded-xl transition-all shadow-md cursor-pointer active:scale-95"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>হুক যোগ করুন</span>
+                <span>Add Hook</span>
               </button>
             </div>
           </div>
@@ -1796,10 +1767,10 @@ ${featuresList
                 </div>
                 <div>
                   <h3 className="text-sm font-black text-zinc-900">
-                    Maxora AI Assistant - ডেসক্রিপশন জেনারেটর
+                    Maxora AI Assistant - Description Generator
                   </h3>
                   <p className="text-[11px] text-emerald-800 font-medium">
-                    পণ্যের নাম ও ফিচার থেকে আকর্ষণীয় বিক্রয়োপযোগী বিবরণ স্বয়ংক্রিয়ভাবে তৈরি করুন
+                    Automatically generate compelling, sales-focused descriptions from product names and features
                   </p>
                 </div>
               </div>
@@ -1815,25 +1786,25 @@ ${featuresList
             <div className="p-5 space-y-4 flex-1">
               <div>
                 <label className="block text-xs font-black text-zinc-800 mb-1.5">
-                  পণ্যের নাম (Product Title):
+                  Product Name (Product Title):
                 </label>
                 <input
                   type="text"
                   value={aiProductName}
                   onChange={(e) => setAiProductName(e.target.value)}
-                  placeholder="যেমন: T900 Ultra Smartwatch with Wireless Charger"
+                  placeholder="e.g. T900 Ultra Smartwatch with Wireless Charger"
                   className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-zinc-300 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-bold"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-black text-zinc-800 mb-1.5">
-                  প্রধান ফিচার বা হাইলাইটস (কমা দিয়ে লিখুন):
+                  Main Features or Highlights (comma-separated):
                 </label>
                 <textarea
                   value={aiKeyFeatures}
                   onChange={(e) => setAiKeyFeatures(e.target.value)}
-                  placeholder="যেমন: ২.০৯ ইঞ্চি এইচডি স্ক্রিন, ব্লুটুথ কলিং, হার্টরেট ট্র্যাকিং, ৩-৫ দিন ব্যাটারি ব্যাকআপ, ওয়াটারপ্রুফ"
+                  placeholder="e.g. 2.09-inch HD screen, Bluetooth calling, heart rate tracking, 3–5 days battery backup, waterproof"
                   rows={2}
                   className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-zinc-300 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium leading-relaxed resize-none"
                 />
@@ -1841,7 +1812,7 @@ ${featuresList
 
               <div>
                 <label className="block text-xs font-black text-zinc-800 mb-1.5">
-                  ডেসক্রিপশনের ধরন বা টোন (Writing Style):
+                  Description Type or Tone (Writing Style):
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   <button
@@ -1854,10 +1825,9 @@ ${featuresList
                     }`}
                   >
                     <div className="font-black text-xs flex items-center gap-1 mb-0.5">
-                      <span>🚀</span>
-                      <span>হাই-কনভার্টিং</span>
+                      <span>High-Converting</span>
                     </div>
-                    <span className="text-[10px] text-zinc-500 block">হট ডিল ও বিক্রয় সহায়ক</span>
+                    <span className="text-[10px] text-zinc-500 block">Hot Deals & Sales-Focused</span>
                   </button>
 
                   <button
@@ -1870,10 +1840,9 @@ ${featuresList
                     }`}
                   >
                     <div className="font-black text-xs flex items-center gap-1 mb-0.5">
-                      <span>⭐</span>
-                      <span>লাক্সারি ও প্রিমিয়াম</span>
+                      <span>Luxury & Premium</span>
                     </div>
-                    <span className="text-[10px] text-zinc-500 block">আভিজাত্য ও এক্সক্লুসিভ</span>
+                    <span className="text-[10px] text-zinc-500 block">Elegant & Exclusive</span>
                   </button>
 
                   <button
@@ -1886,10 +1855,9 @@ ${featuresList
                     }`}
                   >
                     <div className="font-black text-xs flex items-center gap-1 mb-0.5">
-                      <span>⚡</span>
-                      <span>টেক ও স্পেক্স</span>
+                      <span>Tech & Specifications</span>
                     </div>
-                    <span className="text-[10px] text-zinc-500 block">বিস্তারিত প্রযুক্তি তথ্য</span>
+                    <span className="text-[10px] text-zinc-500 block">Detailed Technical Information</span>
                   </button>
                 </div>
               </div>
@@ -1901,15 +1869,15 @@ ${featuresList
                 className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all active:scale-95"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>✨ এআই দিয়ে বিবরণ তৈরি করুন (Generate AI Description)</span>
+                <span>Generate AI Description</span>
               </button>
 
               {/* Generated Result Preview */}
               {aiGeneratedHtml && (
                 <div className="space-y-2 pt-2 border-t border-zinc-100">
                   <div className="flex items-center justify-between text-xs font-black text-zinc-800">
-                    <span>প্রিভিউ (Generated Preview):</span>
-                    <span className="text-emerald-700 text-[10px] font-bold">রেডিমেড ও ফরম্যাটেড</span>
+                    <span>Preview (Generated Preview):</span>
+                    <span className="text-emerald-700 text-[10px] font-bold">Ready-Made & Formatted</span>
                   </div>
                   <div
                     className="p-3.5 bg-zinc-50 rounded-xl border border-zinc-200 text-xs text-zinc-800 max-h-56 overflow-y-auto leading-relaxed"
@@ -1925,7 +1893,7 @@ ${featuresList
                 onClick={() => setShowAiModal(false)}
                 className="px-4 py-2 text-xs font-bold text-zinc-600 hover:text-zinc-900 cursor-pointer"
               >
-                বন্ধ করুন
+                Close
               </button>
 
               {aiGeneratedHtml && (
@@ -1938,7 +1906,7 @@ ${featuresList
                     }}
                     className="px-3.5 py-2 text-xs font-bold text-zinc-800 bg-zinc-200 hover:bg-zinc-300 rounded-xl transition-all cursor-pointer"
                   >
-                    শেষে যোগ করুন
+                    Add at End
                   </button>
                   <button
                     type="button"
@@ -1952,7 +1920,7 @@ ${featuresList
                     className="flex items-center gap-1.5 px-4 py-2 text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-all shadow-md cursor-pointer active:scale-95"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>ডেসক্রিপশন হিসেবে সেট করুন</span>
+                    <span>Set as Description</span>
                   </button>
                 </div>
               )}
