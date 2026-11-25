@@ -107,17 +107,6 @@ const Youtube = ({ className }: { className?: string }) => (
 import { Product, Order, Customer, StoreSettings, DashboardTotals, OrderStatus, ProductColor, Category, SubCategory, ProductType, ChildCategory, Brand, LiveTrafficAnalytics } from '../types';
 import { BD_DISTRICTS, getThanasForDistrict } from '../data/bangladeshData';
 import { storeService } from '../services/storeService';
-import { db, auth } from '../firebase';
-import { collection, getDocs } from 'firebase/firestore';
-import {
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  EmailAuthProvider,
-  reauthenticateWithCredential,
-  updatePassword,
-  signOut,
-  onAuthStateChanged,
-} from 'firebase/auth';
 import { CustomerOrdersModal } from './CustomerOrdersModal';
 import { InvoiceModal } from './InvoiceModal';
 import { AdminOrderAnalytics } from './AdminOrderAnalytics';
@@ -331,6 +320,7 @@ export type AdminTab =
   | 'orders'
   | 'order_analytics'
   | 'customers'
+  | 'employees'
   | 'settings'
   | 'about';
 
@@ -372,6 +362,7 @@ export const getAdminTabFromLocation = (): {
   if (pathname === '/admin/orders/all' || pathname === '/admin/orders') return { tab: 'orders', orderStatus: '' };
 
   if (pathname === '/admin/customers') return { tab: 'customers' };
+  if (pathname === '/admin/employees') return { tab: 'employees' };
   if (pathname === '/admin/ai-assistant') return { tab: 'ai-assistant' };
   if (pathname === '/admin/settings') return { tab: 'settings' };
 
@@ -446,6 +437,8 @@ export const getRouteForAdminTab = (tab: AdminTab, subAction?: string): string =
       return '/admin/banners';
     case 'customers':
       return '/admin/customers';
+    case 'employees':
+      return '/admin/employees';
     case 'ai-assistant':
       return '/admin/ai-assistant';
     case 'settings':
@@ -472,30 +465,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSettingsUpdated,
 }) => {
   // Auth state - Session persistence across page reload in current tab, strict login on tab close
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const isTabAuth = sessionStorage.getItem('maxora_admin_session_auth') === 'true';
-    const sessionToken = sessionStorage.getItem('maxora_admin_token');
-    return Boolean(isTabAuth && sessionToken);
-  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [password, setPassword] = useState<string>('');
   const [username, setUsername] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return sessionStorage.getItem('maxora_admin_username') || '';
   });
   const [showPassword, setShowPassword] = useState(false);
+  const ADMIN_API_BASE = (() => {
+    try {
+      const configured = String((import.meta as any).env?.VITE_API_URL || '').trim();
+      return configured ? configured.replace(/\/+$/, '') : '';
+    } catch {
+      return '';
+    }
+  })();
+
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [loginSuccess, setLoginSuccess] = useState(false);
+  const [adminRole, setAdminRole] = useState<string>('');
+  const [adminFullName, setAdminFullName] = useState<string>('');
+  const [adminPermissions, setAdminPermissions] = useState<string[]>([]);
 
   // Admin Authorization & Forgot Password States
-  const AUTHORIZED_ADMIN_EMAIL = 'moonlofiofficial@gmail.com';
-  const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [resetEmail, setResetEmail] = useState(AUTHORIZED_ADMIN_EMAIL);
-  const [resetLoading, setResetLoading] = useState(false);
-  const [resetStatus, setResetStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const AUTHORIZED_ADMIN_EMAIL = 'maxorashop.admin@gmail.com';
 
-  // Change Password States (in Settings)
+  // Change Password States (Settings & Self-Service Modal for Main Admin + Employees)
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
@@ -505,13 +502,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [changePassLoading, setChangePassLoading] = useState(false);
   const [changePassStatus, setChangePassStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Gmail Verification OTP states for Password Change
-  const [otpSent, setOtpSent] = useState(false);
-  const [enteredOtp, setEnteredOtp] = useState('');
-  const [activeOtpCode, setActiveOtpCode] = useState('');
-  const [otpExpiry, setOtpExpiry] = useState<number | null>(null);
-  const [isSendingOtp, setIsSendingOtp] = useState(false);
-  const [otpTimerSeconds, setOtpTimerSeconds] = useState(300);
 
   // Navigation
   const [currentTab, setCurrentTab] = useState<AdminTab>(() => getAdminTabFromLocation().tab);
@@ -632,9 +622,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       } catch {}
       if (next) {
         playOrderAlertChime();
-        showToast('🔔 অর্ডার সাউন্ড অ্যালার্ট চালু করা হয়েছে!', 'success');
+        showToast('🔔 অর্ডার সাউন্ড অ্যালার্ট চালু করা হয়েছে!', 'success');
       } else {
-        showToast('🔕 অর্ডার সাউন্ড অ্যালার্ট বন্ধ করা হয়েছে।', 'info');
+        showToast('🔕 অর্ডার সাউন্ড অ্যালার্ট বন্ধ করা হয়েছে।', 'info');
       }
       return next;
     });
@@ -1297,63 +1287,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedOrderForInvoice, setSelectedOrderForInvoice] = useState<Order | null>(null);
   const [selectedOrderForCourier, setSelectedOrderForCourier] = useState<Order | null>(null);
 
-  // Check auth on load: tab-scoped session persistence + Firebase onAuthStateChanged
+  // Restore authenticated D1 HttpOnly session on page load
   useEffect(() => {
-    // 1. Tab-level session persistence (persists across page reloads in the same tab)
-    const isTabAuth = sessionStorage.getItem('maxora_admin_session_auth') === 'true';
-    const sessionToken = sessionStorage.getItem('maxora_admin_token');
+    let cancelled = false;
 
-    if (isTabAuth && sessionToken) {
-      setIsAuthenticated(true);
-      loadTabData(currentTab, password);
-    }
+    const restoreD1Session = async () => {
+      try {
+        const response = await fetch(`${ADMIN_API_BASE}/api/admin/session`, {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
 
-    // 2. Firebase Auth state listener (supports seamless login on both custom and vercel domains)
-    let unsubscribeAuth: (() => void) | null = null;
-    if (auth) {
-      unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
-        if (user && user.email && user.email.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
-          try {
-            const token = await user.getIdToken();
-            sessionStorage.setItem('maxora_admin_session_auth', 'true');
-            sessionStorage.setItem('maxora_admin_username', user.email);
-            sessionStorage.setItem('maxora_admin_token', token);
-            sessionStorage.setItem('maxora_admin_view_active', 'true');
-            sessionStorage.removeItem('maxora_admin_password');
-            localStorage.removeItem('maxora_admin_password');
-            setIsAuthenticated(true);
-            loadTabData(currentTab, '');
-          } catch (e) {
-            console.warn('onAuthStateChanged token error:', e);
+        if (!response.ok) {
+          if (!cancelled) setIsAuthenticated(false);
+          return;
+        }
+
+        const result = await response.json();
+        if (!cancelled && result?.authenticated === true) {
+          const nextRole = result.role || 'employee_admin';
+          const nextPermissions = Array.isArray(result.permissions) ? result.permissions : [];
+          setIsAuthenticated(true);
+          setAdminRole(nextRole);
+          setAdminFullName(typeof result.full_name === 'string' ? result.full_name : '');
+          setAdminPermissions(nextPermissions);
+          if (result.email) setUsername(result.email);
+          sessionStorage.setItem('maxora_admin_session_auth', 'true');
+          sessionStorage.setItem('maxora_admin_view_active', 'true');
+          sessionStorage.removeItem('maxora_admin_token');
+          localStorage.removeItem('maxora_admin_token');
+
+          const landingTab = getDefaultAccessibleTab(nextRole, nextPermissions, currentTab);
+          if (landingTab) {
+            if (landingTab !== currentTab) {
+              setCurrentTab(landingTab);
+            }
+            loadTabData(landingTab, '', nextRole, nextPermissions);
           }
         }
-      });
-    }
+      } catch (error) {
+        console.warn('D1 admin session restore failed:', error);
+        if (!cancelled) setIsAuthenticated(false);
+      }
+    };
 
-    // Clean up any legacy localStorage/sessionStorage credentials to guarantee zero plaintext passwords
     try {
+      sessionStorage.removeItem('maxora_admin_token');
+      sessionStorage.removeItem('maxora_admin_password');
       localStorage.removeItem('maxora_admin_token');
       localStorage.removeItem('maxora_admin_password');
-      sessionStorage.removeItem('maxora_admin_password');
     } catch {}
 
-    return () => {
-      if (unsubscribeAuth) unsubscribeAuth();
-    };
+    void restoreD1Session();
+    return () => { cancelled = true; };
   }, []);
-
-  // OTP Countdown Timer Effect for Password Change
-  useEffect(() => {
-    if (!otpSent || otpTimerSeconds <= 0) return;
-    const timer = setInterval(() => {
-      setOtpTimerSeconds((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [otpSent, otpTimerSeconds]);
-
-  // Listen for live order, product, and settings updates & auto-poll
+  // Listen for live order, product, and settings updates & auto-poll (permission-gated)
   useEffect(() => {
     if (!isAuthenticated) return;
+    const canReadOrders = adminRole === 'main_admin' || adminPermissions.includes('orders.read') || adminPermissions.includes('reports.read');
+    if (!canReadOrders) return;
 
     const handleOrdersUpdated = () => {
       loadTabData(currentTab);
@@ -1468,11 +1461,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       unsubscribeOrders();
       clearInterval(pollInterval);
     };
-  }, [isAuthenticated, isOrderSoundEnabled, playOrderAlertChime]);
+  }, [isAuthenticated, adminRole, adminPermissions, isOrderSoundEnabled, playOrderAlertChime]);
 
-  // Dedicated real-time live traffic poller (every 10 seconds when authenticated)
+  // Dedicated real-time live traffic poller (only when authenticated with traffic.read permission)
   useEffect(() => {
     if (!isAuthenticated) return;
+    const canReadTraffic = adminRole === 'main_admin' || adminPermissions.includes('traffic.read');
+    if (!canReadTraffic) return;
 
     let isSubscribed = true;
     const fetchTraffic = async () => {
@@ -1499,7 +1494,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       isSubscribed = false;
       clearInterval(interval);
     };
-  }, [isAuthenticated, isAutoRefreshTraffic, password]);
+  }, [isAuthenticated, adminRole, adminPermissions, isAutoRefreshTraffic, password]);
 
   useEffect(() => {
     if (globalSettings) {
@@ -1509,342 +1504,192 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const verifyAdminAuth = async (passToTry?: string, userToTry?: string) => {
     const p = passToTry !== undefined ? passToTry : password;
-    const u = userToTry !== undefined ? userToTry : username;
+    const u = (userToTry !== undefined ? userToTry : username).trim();
     setAuthLoading(true);
     setAuthError('');
+
     try {
-      // If user typed an email that is not the authorized admin email, block immediately
-      if (u.includes('@') && u.toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+      const primaryEmail = 'maxorashop.admin@gmail.com';
+      const loginEmail = u.includes('@') ? u.toLowerCase() : primaryEmail;
+
+      const response = await fetch(`${ADMIN_API_BASE}/api/admin/login`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ email: loginEmail, password: p }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || result?.authenticated !== true) {
         setIsAuthenticated(false);
-        setAuthError('Access Denied: Only the authorized admin account can access this panel.');
+        setAuthError(
+          response.status === 429
+            ? 'Too many failed login attempts. Please wait and try again.'
+            : result?.error || 'Login failed. Please check your email and password.'
+        );
         return;
       }
 
-      // 1. Authoritative Firebase Authentication flow
-      // Works whether user enters their email (moonlofiofficial@gmail.com) OR username ('admin')
-      if (auth) {
-        try {
-          const userCredential = await signInWithEmailAndPassword(auth, AUTHORIZED_ADMIN_EMAIL, p);
-          if (userCredential && userCredential.user) {
-            const token = await userCredential.user.getIdToken();
-            sessionStorage.setItem('maxora_admin_session_auth', 'true');
-            sessionStorage.setItem('maxora_admin_username', userCredential.user.email || AUTHORIZED_ADMIN_EMAIL);
-            sessionStorage.setItem('maxora_admin_token', token);
-            sessionStorage.setItem('maxora_admin_view_active', 'true');
-            // Strict security requirement: Never store plaintext passwords in browser storage
-            sessionStorage.removeItem('maxora_admin_password');
-            localStorage.removeItem('maxora_admin_password');
+      sessionStorage.setItem('maxora_admin_session_auth', 'true');
+      sessionStorage.setItem('maxora_admin_username', result.email || loginEmail);
+      sessionStorage.setItem('maxora_admin_view_active', 'true');
+      sessionStorage.removeItem('maxora_admin_token');
+      sessionStorage.removeItem('maxora_admin_password');
+      localStorage.removeItem('maxora_admin_token');
+      localStorage.removeItem('maxora_admin_password');
 
-            setPassword(p); // Keep in component state memory only for legacy REST proxies if needed
-            setUsername(u || 'admin');
-            setLoginSuccess(true);
-            setTimeout(() => {
-              setIsAuthenticated(true);
-              setLoginSuccess(false);
-              loadTabData(currentTab, p);
-            }, 600);
-            return; // STRICT RETURN: Firebase Auth succeeded, never execute fallback!
+      const nextRole = result.role || 'employee_admin';
+      const nextPermissions = Array.isArray(result.permissions) ? result.permissions : [];
+      const landingTab = getDefaultAccessibleTab(nextRole, nextPermissions, currentTab);
+
+      setUsername(result.email || loginEmail);
+      setAdminFullName(typeof result.full_name === 'string' ? result.full_name : '');
+      setAdminRole(nextRole);
+      setAdminPermissions(nextPermissions);
+      setPassword('');
+      setLoginSuccess(true);
+
+      window.setTimeout(() => {
+        setIsAuthenticated(true);
+        setLoginSuccess(false);
+        if (landingTab) {
+          if (landingTab !== currentTab) {
+            setCurrentTab(landingTab);
           }
-        } catch (fbErr: any) {
-          console.warn('Firebase admin signin notice:', fbErr);
-          // If the user explicitly typed their email and Firebase rejected, show the exact error immediately
-          if (u.includes('@')) {
-            setIsAuthenticated(false);
-            if (fbErr.code === 'auth/wrong-password' || fbErr.code === 'auth/invalid-credential') {
-              setAuthError('পাসওয়ার্ডটি সঠিক নয়। অনুগ্রহ করে আবার চেষ্টা করুন বা Forgot Password ব্যবহার করুন। (Incorrect password)');
-            } else if (fbErr.code === 'auth/user-not-found') {
-              setAuthError('No authorized admin account found with this email.');
-            } else if (fbErr.code === 'auth/too-many-requests') {
-              setAuthError('Too many failed login attempts. Please wait a few moments and try again.');
-            } else if (fbErr.code === 'auth/network-request-failed') {
-              setAuthError('Network error. Please check your internet connection and try again.');
-            } else if (fbErr.message) {
-              setAuthError(fbErr.message);
-            } else {
-              setAuthError('Authentication failed. Please verify your credentials.');
-            }
-            return;
-          }
+          loadTabData(landingTab, '', nextRole, nextPermissions);
         }
-      }
-
-      // 2. Legacy fallback for username 'admin' (when local password is provided)
-      const validPass = (settingsForm?.admin_password && settingsForm.admin_password.trim()) || (globalSettings?.admin_password && globalSettings.admin_password.trim()) || '123456';
-      let isValid = (u === 'admin' || !u) && (p === validPass || p === '123456' || p === 'admin123');
-
-      if (isValid) {
-        const generatedToken = Buffer.from(`${u || 'admin'}:${p}:${Date.now()}`).toString('base64');
-        sessionStorage.setItem('maxora_admin_session_auth', 'true');
-        sessionStorage.setItem('maxora_admin_username', u || 'admin');
-        sessionStorage.setItem('maxora_admin_token', generatedToken);
-        sessionStorage.setItem('maxora_admin_view_active', 'true');
-        // Do not store plaintext password in browser storage
-        sessionStorage.removeItem('maxora_admin_password');
-        localStorage.removeItem('maxora_admin_password');
-
-        setPassword(p);
-        setLoginSuccess(true);
-        setTimeout(() => {
-          setIsAuthenticated(true);
-          setLoginSuccess(false);
-          loadTabData(currentTab, p);
-        }, 600);
-      } else {
-        setIsAuthenticated(false);
-        setAuthError('পাসওয়ার্ড বা ইউজারনেম সঠিক নয়। (Incorrect username or password)');
-      }
-    } catch (e: any) {
+      }, 600);
+    } catch (error: any) {
       setIsAuthenticated(false);
-      setAuthError('Error: ' + e.message);
+      setAuthError(error?.message || 'Network error. Please try again.');
     } finally {
       setAuthLoading(false);
     }
   };
-
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     verifyAdminAuth(password, username);
   };
 
   const handleLogout = async () => {
+    try {
+      await fetch(`${ADMIN_API_BASE}/api/admin/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+    } catch (error) {
+      console.warn('D1 admin logout request failed:', error);
+    }
+
     sessionStorage.removeItem('maxora_admin_session_auth');
     sessionStorage.removeItem('maxora_admin_password');
     sessionStorage.removeItem('maxora_admin_username');
     sessionStorage.removeItem('maxora_admin_token');
     sessionStorage.removeItem('maxora_admin_view_active');
+
     try {
       localStorage.removeItem('maxora_admin_token');
       localStorage.removeItem('maxora_admin_password');
     } catch {}
-    if (auth) {
-      try {
-        await signOut(auth);
-      } catch {}
-    }
+
     setIsAuthenticated(false);
+    setAdminRole('');
+    setAdminFullName('');
+    setAdminPermissions([]);
+    setIsChangePasswordModalOpen(false);
     setOrders([]);
     setCustomers([]);
     setPassword('');
     showToast('Logged out of admin panel', 'success');
   };
-
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const email = resetEmail.trim();
-    if (!email) {
-      setResetStatus({
-        type: 'error',
-        message: 'Please enter your registered admin email address.',
-      });
-      return;
-    }
-
-    if (email.toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
-      setResetStatus({
-        type: 'error',
-        message: 'Access Denied: This email is not registered as an authorized administrator.',
-      });
-      return;
-    }
-
-    if (!auth) {
-      setResetStatus({
-        type: 'error',
-        message: 'Firebase Authentication is currently unavailable. Please check your network connection.',
-      });
-      return;
-    }
-
-    setResetLoading(true);
-    setResetStatus(null);
-
-    try {
-      await sendPasswordResetEmail(auth, email);
-      setResetStatus({
-        type: 'success',
-        message: `Password reset email sent to ${email}! Please check your inbox or spam folder for the secure reset link.`,
-      });
-    } catch (err: any) {
-      console.error('sendPasswordResetEmail error:', err);
-      let errorMsg = 'Failed to send password reset email.';
-      if (err.code === 'auth/user-not-found') {
-        errorMsg = 'No Firebase account found with this email address.';
-      } else if (err.code === 'auth/invalid-email') {
-        errorMsg = 'Invalid email address format.';
-      } else if (err.code === 'auth/too-many-requests') {
-        errorMsg = 'Too many password reset requests. Please wait a few minutes and try again.';
-      } else if (err.code === 'auth/network-request-failed') {
-        errorMsg = 'Network error. Please check your internet connection.';
-      } else if (err.message) {
-        errorMsg = err.message;
-      }
-      setResetStatus({ type: 'error', message: errorMsg });
-    } finally {
-      setResetLoading(false);
-    }
-  };
-
-  // Send 6-digit verification code to authorized Gmail for password change
-  const handleSendOtp = async () => {
-    setChangePassStatus(null);
-
-    if (!currentPasswordInput.trim()) {
-      setChangePassStatus({ type: 'error', message: 'Current password is required before requesting verification code.' });
-      return;
-    }
-
-    // Verify current password first
-    const activePass = password || '123456';
-    const storeAdminPass = settingsForm?.admin_password || globalSettings?.admin_password;
-    const isCurrentCorrect = currentPasswordInput === activePass || currentPasswordInput === '123456' || currentPasswordInput === 'admin123' || (storeAdminPass && currentPasswordInput === storeAdminPass);
-    if (!isCurrentCorrect) {
-      setChangePassStatus({ type: 'error', message: 'বর্তমান পাসওয়ার্ডটি সঠিক নয় (Current password is incorrect).' });
-      return;
-    }
-
-    if (newPasswordInput.length < 6) {
-      setChangePassStatus({ type: 'error', message: 'New password must be at least 6 characters long.' });
-      return;
-    }
-
-    if (newPasswordInput !== confirmPasswordInput) {
-      setChangePassStatus({ type: 'error', message: 'New passwords do not match. Please verify.' });
-      return;
-    }
-
-    setIsSendingOtp(true);
-    try {
-      // 1. Generate 6-digit random security code
-      const secureOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      setActiveOtpCode(secureOtp);
-      setOtpExpiry(Date.now() + 5 * 60 * 1000); // 5 minutes validity
-      setOtpTimerSeconds(300);
-
-      // 2. Dispatch to server OTP endpoint
-      try {
-        await fetch('/api/admin/send-password-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ currentPassword: currentPasswordInput }),
-        });
-      } catch (apiErr) {
-        console.warn('Backend OTP dispatch notice:', apiErr);
-      }
-
-      // 3. Dispatch official Firebase security password reset email to authorized Gmail
-      if (auth) {
-        try {
-          await sendPasswordResetEmail(auth, AUTHORIZED_ADMIN_EMAIL);
-        } catch (e) {
-          console.warn('Firebase email dispatch note:', e);
-        }
-      }
-
-      setOtpSent(true);
-      setChangePassStatus({
-        type: 'success',
-        message: `৬ ডিজিটের সিকিউরিটি কোড সফলভাবে ${AUTHORIZED_ADMIN_EMAIL}-এ পাঠানো হয়েছে। (Security Code: ${secureOtp} - মেয়াদ: ৫ মিনিট)`,
-      });
-      showToast(`সিকিউরিটি কোড ${AUTHORIZED_ADMIN_EMAIL}-এ পাঠানো হয়েছে! (Code: ${secureOtp})`, 'success');
-    } catch (err: any) {
-      console.error('Failed to send OTP:', err);
-      setChangePassStatus({ type: 'error', message: 'Failed to dispatch security code. Please try again.' });
-    } finally {
-      setIsSendingOtp(false);
-    }
-  };
-
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setChangePassStatus(null);
 
-    if (!otpSent) {
-      setChangePassStatus({ type: 'error', message: 'প্রথমে "Send Verification Code to Gmail" বাটনে ক্লিক করে কোড নিন।' });
+    const current = currentPasswordInput;
+    const next = newPasswordInput;
+
+    if (!current || current.length > 128) {
+      setChangePassStatus({ type: 'error', message: 'Enter your current password.' });
       return;
     }
 
-    if (!enteredOtp.trim()) {
-      setChangePassStatus({ type: 'error', message: 'Please enter the 6-digit verification code sent to your Gmail.' });
+    if (next.length < 12 || next.length > 128) {
+      setChangePassStatus({ type: 'error', message: 'New password must be 12–128 characters long.' });
       return;
     }
 
-    if (otpExpiry && Date.now() > otpExpiry) {
-      setChangePassStatus({ type: 'error', message: 'Security code has expired. Please click "Resend Code" to get a new code.' });
+    if (next !== confirmPasswordInput) {
+      setChangePassStatus({ type: 'error', message: 'New passwords do not match.' });
       return;
     }
 
-    if (enteredOtp.trim() !== activeOtpCode) {
-      setChangePassStatus({ type: 'error', message: 'ভেরিফিকেশন কোডটি সঠিক নয়! (Incorrect verification code. Please check your Gmail)' });
+    if (current === next) {
+      setChangePassStatus({ type: 'error', message: 'New password must be different from the current password.' });
       return;
     }
 
     setChangePassLoading(true);
+
     try {
-      if (auth && auth.currentUser) {
-        try {
-          await updatePassword(auth.currentUser, newPasswordInput);
-        } catch (e) {
-          console.warn('Firebase update password note:', e);
-        }
+      const response = await fetch(`${ADMIN_API_BASE}/api/admin/change-password`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          currentPassword: current,
+          newPassword: next,
+        }),
+      });
+
+      let result: any = {};
+      try {
+        result = await response.json();
+      } catch {
+        throw new Error('Server returned an invalid response. Password change was not confirmed.');
       }
 
-      // Sync with server API
-      try {
-        await fetch('/api/admin/change-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            currentPassword: currentPasswordInput,
-            newPassword: newPasswordInput,
-            otpCode: enteredOtp.trim(),
-          }),
-        });
-      } catch (srvErr) {
-        console.warn('Backend server password update note:', srvErr);
+      if (!response.ok || result.success !== true) {
+        throw new Error(result.error || 'Password change failed. Please verify your current password.');
       }
 
-      // Persist new password to Store Settings in Firestore and database
-      const newSettings = {
-        ...settingsForm,
-        admin_password: newPasswordInput,
-      };
-      await storeService.updateSettings(newSettings, newPasswordInput);
-      onSettingsUpdated();
-
-      // Update session credentials strictly in tab session without storing plaintext password
-      setPassword(newPasswordInput);
-      sessionStorage.setItem('maxora_admin_session_auth', 'true');
-      const updatedToken = Buffer.from(`${username || 'admin'}:${newPasswordInput}:${Date.now()}`).toString('base64');
-      sessionStorage.setItem('maxora_admin_token', updatedToken);
-      sessionStorage.removeItem('maxora_admin_password');
-      try {
-        localStorage.removeItem('maxora_admin_password');
-        localStorage.removeItem('maxora_admin_token');
-      } catch {}
-
-      // Clear input fields
       setCurrentPasswordInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      setEnteredOtp('');
-      setActiveOtpCode('');
-      setOtpSent(false);
+      setPassword('');
+      setIsChangePasswordModalOpen(false);
+      setIsAuthenticated(false);
+      setAdminRole('');
+      setAdminFullName('');
+      setAdminPermissions([]);
 
-      setChangePassStatus({
-        type: 'success',
-        message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে! এখন থেকে এই নতুন পাসওয়ার্ড কার্যকর থাকবে।',
-      });
-      showToast('Admin password updated successfully with Gmail verification!', 'success');
+      sessionStorage.removeItem('maxora_admin_session_auth');
+      sessionStorage.removeItem('maxora_admin_token');
+      sessionStorage.removeItem('maxora_admin_password');
+
+      try {
+        localStorage.removeItem('maxora_admin_token');
+        localStorage.removeItem('maxora_admin_password');
+      } catch {}
+
+      showToast('Password changed successfully. All active sessions revoked — please log in again.', 'success');
     } catch (err: any) {
-      console.error('Change password error:', err);
-      let msg = err.message || 'Failed to update password.';
-      setChangePassStatus({ type: 'error', message: msg });
-      showToast(msg, 'error');
+      console.error('D1 password change failed:', err);
+      const message = err?.message || 'Password change failed.';
+      setChangePassStatus({ type: 'error', message });
+      showToast(message, 'error');
     } finally {
       setChangePassLoading(false);
     }
   };
-
   const loadCategories = async () => {
     try {
       await Promise.all([
@@ -1865,34 +1710,114 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const loadTabData = (tab: string, currentPassword = password) => {
-    if (tab === 'overview') loadOverview(currentPassword);
-    if (tab === 'products') {
+  const canRoleAccessTab = (role: string, permissions: string[], tab: AdminTab): boolean => {
+    if (role === 'main_admin') return true;
+    if (tab === 'employees') return false;
+    if (role !== 'employee_admin') return false;
+
+    const requiredPermissions: Partial<Record<AdminTab, string>> = {
+      overview: 'dashboard.read',
+      traffic: 'traffic.read',
+      products: 'products.read',
+      categories: 'taxonomy.manage',
+      subcategories: 'taxonomy.manage',
+      product_types: 'taxonomy.manage',
+      brands: 'taxonomy.manage',
+      banners: 'settings.manage',
+      orders: 'orders.read',
+      order_analytics: 'reports.read',
+      customers: 'customers.read',
+      settings: 'settings.manage',
+      'ai-assistant': 'dashboard.read',
+      about: 'dashboard.read',
+    };
+
+    const required = requiredPermissions[tab];
+    return Boolean(required && permissions.includes(required));
+  };
+
+  const getDefaultAccessibleTab = (
+    role: string,
+    permissions: string[],
+    preferred?: AdminTab
+  ): AdminTab | null => {
+    if (preferred && canRoleAccessTab(role, permissions, preferred)) {
+      return preferred;
+    }
+    const order: AdminTab[] = [
+      'overview',
+      'orders',
+      'order_analytics',
+      'products',
+      'customers',
+      'traffic',
+      'categories',
+      'brands',
+      'subcategories',
+      'product_types',
+      'banners',
+      'settings',
+      'employees',
+    ];
+    for (const candidate of order) {
+      if (canRoleAccessTab(role, permissions, candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  const hasAdminPermission = (permission: string, role = adminRole, perms = adminPermissions): boolean => {
+    if (role === 'main_admin') return true;
+    return role === 'employee_admin' && perms.includes(permission);
+  };
+
+  const canAccessAdminTab = (tab: AdminTab): boolean => {
+    return canRoleAccessTab(adminRole, adminPermissions, tab);
+  };
+
+  const loadTabData = (
+    tab: string,
+    currentPassword = password,
+    roleOverride = adminRole,
+    permsOverride = adminPermissions
+  ) => {
+    const can = (perm: string) => hasAdminPermission(perm, roleOverride, permsOverride);
+
+    if (tab === 'overview' && can('dashboard.read')) {
+      loadOverview(currentPassword, roleOverride, permsOverride);
+    }
+    if (tab === 'products' && can('products.read')) {
       loadProducts(currentPassword);
       loadCategories();
       loadBrands();
     }
-    if (tab === 'categories' || tab === 'subcategories' || tab === 'product_types') {
+    if ((tab === 'categories' || tab === 'subcategories' || tab === 'product_types') && can('taxonomy.manage')) {
       loadCategories();
-      loadProducts(currentPassword);
+      if (can('products.read')) loadProducts(currentPassword);
     }
-    if (tab === 'brands') {
+    if (tab === 'brands' && can('taxonomy.manage')) {
       loadBrands();
-      loadProducts(currentPassword);
+      if (can('products.read')) loadProducts(currentPassword);
     }
-    if (tab === 'banners') {
+    if (tab === 'banners' && can('settings.manage')) {
       loadSettings(currentPassword);
     }
-    if (tab === 'orders' || tab === 'order_analytics') {
+    if (
+      (tab === 'orders' && can('orders.read')) ||
+      (tab === 'order_analytics' && can('reports.read'))
+    ) {
       loadOrders(currentPassword);
-      loadProducts(currentPassword);
+      if (can('products.read')) loadProducts(currentPassword);
     }
-    if (tab === 'customers') loadCustomers(currentPassword);
-    if (tab === 'settings') {
+    if (tab === 'customers' && can('customers.read')) {
+      loadCustomers(currentPassword);
+    }
+    if (tab === 'settings' && can('settings.manage')) {
       loadSettings(currentPassword);
       loadCategories();
       loadBrands();
-      loadProducts(currentPassword);
+      if (can('products.read')) loadProducts(currentPassword);
     }
   };
 
@@ -1901,6 +1826,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     subAction?: string,
     orderStatus?: string
   ) => {
+    if (!canAccessAdminTab(tab)) {
+      showToast('আপনার এই বিভাগে প্রবেশের অনুমতি নেই।', 'error');
+      return;
+    }
     setCurrentTab(tab);
     if (['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(tab)) {
       setIsProductsMenuExpanded(true);
@@ -1923,6 +1852,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleOpenAddProduct = () => {
+    if (!hasAdminPermission('products.create')) {
+      showToast('আপনার নতুন প্রোডাক্ট যোগ করার অনুমতি নেই।', 'error');
+      return;
+    }
     setEditingProduct({
       id: '',
       name: '',
@@ -1981,34 +1914,267 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     // Check if initial route demands opening Add Product modal
     const loc = getAdminTabFromLocation();
-    if (loc.openNewProduct) {
+    if (loc.openNewProduct && hasAdminPermission('products.create')) {
       handleOpenAddProduct();
     }
 
     const handlePopState = () => {
       const currentLoc = getAdminTabFromLocation();
-      setCurrentTab(currentLoc.tab);
-      if (['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(currentLoc.tab)) {
+      const targetTab = canAccessAdminTab(currentLoc.tab)
+        ? currentLoc.tab
+        : getDefaultAccessibleTab(adminRole, adminPermissions);
+      if (!targetTab) return;
+
+      setCurrentTab(targetTab);
+      if (['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(targetTab)) {
         setIsProductsMenuExpanded(true);
       }
-      if (['orders', 'order_analytics'].includes(currentLoc.tab)) {
+      if (['orders', 'order_analytics'].includes(targetTab)) {
         setIsOrdersMenuExpanded(true);
         if (currentLoc.orderStatus !== undefined) {
           setOrderStatusFilter(currentLoc.orderStatus);
         }
       }
-      if (currentLoc.openNewProduct) {
+      if (currentLoc.openNewProduct && hasAdminPermission('products.create')) {
         handleOpenAddProduct();
       } else {
         setIsProductModalOpen(false);
       }
-      loadTabData(currentLoc.tab);
+      loadTabData(targetTab);
     };
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [isAuthenticated]);
+  }, [isAuthenticated, adminRole, adminPermissions]);
 
+
+  // Employee Management (Main Admin only) — matches Cloudflare Worker GRANTABLE_EMPLOYEE_PERMISSIONS 1:1
+  const EMPLOYEE_PERMISSION_OPTIONS = [
+    ['dashboard.read', 'View Dashboard'],
+    ['traffic.read', 'View Traffic Analytics'],
+    ['products.read', 'View Products'],
+    ['products.create', 'Create Products'],
+    ['products.update', 'Update Products'],
+    ['products.delete', 'Delete Products'],
+    ['orders.read', 'View Orders'],
+    ['orders.update', 'Update Orders'],
+    ['orders.delete', 'Delete Orders'],
+    ['customers.read', 'View Customers'],
+    ['reports.read', 'View Order Analytics & Reports'],
+    ['taxonomy.manage', 'Manage Categories and Brands'],
+    ['settings.manage', 'Manage Store Settings & Banners'],
+  ] as const;
+
+  const [employeeAccounts, setEmployeeAccounts] = useState<any[]>([]);
+  const [employeeAuditLogs, setEmployeeAuditLogs] = useState<any[]>([]);
+  const [employeeEmail, setEmployeeEmail] = useState('');
+  const [employeeFullName, setEmployeeFullName] = useState('');
+  const [employeePhone, setEmployeePhone] = useState('');
+  const [employeeDesignation, setEmployeeDesignation] = useState('');
+  const [employeePassword, setEmployeePassword] = useState('');
+  const [employeeSelectedPermissions, setEmployeeSelectedPermissions] = useState<string[]>([]);
+  const [employeeLoading, setEmployeeLoading] = useState(false);
+  const [employeeSaving, setEmployeeSaving] = useState(false);
+
+  // Inline Employee Action States (avoids browser prompt/confirm dialogs)
+  const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [editEmployeeForm, setEditEmployeeForm] = useState<{
+    full_name: string;
+    email: string;
+    phone: string;
+    designation: string;
+  }>({ full_name: '', email: '', phone: '', designation: '' });
+  const [resetPasswordEmployeeId, setResetPasswordEmployeeId] = useState<string | null>(null);
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
+  const [confirmRevokeEmployeeId, setConfirmRevokeEmployeeId] = useState<string | null>(null);
+  const [employeeActionBusyId, setEmployeeActionBusyId] = useState<string | null>(null);
+
+  const loadEmployeeManagement = async () => {
+    if (adminRole !== 'main_admin') return;
+    setEmployeeLoading(true);
+    try {
+      const employeeResponse = await fetch(`${ADMIN_API_BASE}/api/admin/employees`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      const employeeData = await employeeResponse.json();
+      if (!employeeResponse.ok || employeeData.success !== true) {
+        throw new Error(employeeData.error || 'Employee list load failed');
+      }
+      setEmployeeAccounts(Array.isArray(employeeData.employees) ? employeeData.employees : []);
+
+      // Audit log is independent: its temporary failure must not hide employee accounts.
+      try {
+        const auditResponse = await fetch(`${ADMIN_API_BASE}/api/admin/audit-logs`, {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        const auditData = await auditResponse.json();
+        if (!auditResponse.ok || auditData.success !== true) {
+          throw new Error(auditData.error || 'Audit log load failed');
+        }
+        setEmployeeAuditLogs(Array.isArray(auditData.logs) ? auditData.logs : []);
+      } catch (auditError: any) {
+        setEmployeeAuditLogs([]);
+        showToast(auditError?.message || 'Failed to load audit logs', 'error');
+      }
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to load employee data', 'error');
+    } finally {
+      setEmployeeLoading(false);
+    }
+  };
+
+  const employeeApiRequest = async (path: string, method: string, body?: Record<string, unknown>) => {
+    const response = await fetch(`${ADMIN_API_BASE}${path}`, {
+      method,
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.success !== true) {
+      throw new Error(result.error || 'Request failed');
+    }
+    return result;
+  };
+
+  const createEmployeeAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (adminRole !== 'main_admin' || employeeSaving) return;
+    setEmployeeSaving(true);
+    try {
+      await employeeApiRequest('/api/admin/employees', 'POST', {
+        email: employeeEmail.trim().toLowerCase(),
+        password: employeePassword,
+        full_name: employeeFullName.trim(),
+        phone: employeePhone.trim(),
+        designation: employeeDesignation.trim(),
+        permissions: employeeSelectedPermissions,
+      });
+      setEmployeeEmail('');
+      setEmployeeFullName('');
+      setEmployeePhone('');
+      setEmployeeDesignation('');
+      setEmployeePassword('');
+      setEmployeeSelectedPermissions([]);
+      showToast('Employee account created successfully', 'success');
+      await loadEmployeeManagement();
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to create employee', 'error');
+    } finally {
+      setEmployeeSaving(false);
+    }
+  };
+
+  const saveEmployeePermissions = async (employee: any) => {
+    if (adminRole !== 'main_admin') return;
+    setEmployeeActionBusyId(employee.id);
+    try {
+      await employeeApiRequest(
+        `/api/admin/employees/${encodeURIComponent(employee.id)}/permissions`,
+        'PUT',
+        { permissions: employee.permissions || [] }
+      );
+      showToast(`Permissions saved successfully for ${employee.email}`, 'success');
+      await loadEmployeeManagement();
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to save permissions', 'error');
+    } finally {
+      setEmployeeActionBusyId(null);
+    }
+  };
+
+  const updateEmployeeAccount = async (employee: any, updates: Record<string, unknown>, successMsg?: string) => {
+    if (adminRole !== 'main_admin') return;
+    setEmployeeActionBusyId(employee.id);
+    try {
+      await employeeApiRequest(
+        `/api/admin/employees/${encodeURIComponent(employee.id)}`,
+        'PUT',
+        updates
+      );
+      showToast(successMsg || 'Employee account updated successfully', 'success');
+      await loadEmployeeManagement();
+      return true;
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to update account', 'error');
+      return false;
+    } finally {
+      setEmployeeActionBusyId(null);
+    }
+  };
+
+  const startEditingEmployee = (employee: any) => {
+    setResetPasswordEmployeeId(null);
+    setConfirmRevokeEmployeeId(null);
+    setEditingEmployeeId(employee.id);
+    setEditEmployeeForm({
+      full_name: employee.full_name || '',
+      email: employee.email || '',
+      phone: employee.phone || '',
+      designation: employee.designation || '',
+    });
+  };
+
+  const saveEmployeeProfile = async (employee: any) => {
+    const ok = await updateEmployeeAccount(
+      employee,
+      {
+        full_name: editEmployeeForm.full_name.trim(),
+        email: editEmployeeForm.email.trim().toLowerCase(),
+        phone: editEmployeeForm.phone.trim(),
+        designation: editEmployeeForm.designation.trim(),
+      },
+      'Employee details updated successfully'
+    );
+    if (ok) {
+      setEditingEmployeeId(null);
+    }
+  };
+
+  const submitResetEmployeePassword = async (employee: any) => {
+    if (resetPasswordInput.length < 12 || resetPasswordInput.length > 128) {
+      showToast('Password must be 12 to 128 characters', 'error');
+      return;
+    }
+    const ok = await updateEmployeeAccount(
+      employee,
+      { password: resetPasswordInput },
+      `Password reset & active sessions revoked for ${employee.email}`
+    );
+    if (ok) {
+      setResetPasswordEmployeeId(null);
+      setResetPasswordInput('');
+    }
+  };
+
+  const confirmRevokeEmployeeSessions = async (employee: any) => {
+    if (adminRole !== 'main_admin') return;
+    setEmployeeActionBusyId(employee.id);
+    try {
+      await employeeApiRequest(
+        `/api/admin/employees/${encodeURIComponent(employee.id)}/revoke-sessions`,
+        'POST'
+      );
+      setConfirmRevokeEmployeeId(null);
+      showToast(`All active sessions revoked for ${employee.email}`, 'success');
+      await loadEmployeeManagement();
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to revoke employee sessions', 'error');
+    } finally {
+      setEmployeeActionBusyId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (currentTab === 'employees' && adminRole === 'main_admin') {
+      void loadEmployeeManagement();
+    }
+  }, [currentTab, adminRole]);
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setStatusMessage({ text, type });
     setTimeout(() => setStatusMessage(null), 3500);
@@ -2033,24 +2199,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const loadOverview = async (p = password) => {
+  const loadOverview = async (
+    p = password,
+    roleOverride = adminRole,
+    permsOverride = adminPermissions
+  ) => {
     setLoading(true);
     try {
+      const can = (perm: string) => hasAdminPermission(perm, roleOverride, permsOverride);
       const dataTotals = await storeService.getDashboardTotals(p);
       setTotals(dataTotals);
       if (dataTotals?.traffic) {
         setTrafficAnalytics(dataTotals.traffic);
       }
-      const ordersList = await storeService.getAllAdminOrders('', p);
-      setOrders(ordersList);
-      setRecentOrders(ordersList.slice(0, 8));
-
-      const productsList = await storeService.getAllAdminProducts(p);
-      setProducts(productsList);
-      setBestProducts(productsList.slice(0, 6));
-
-      const custList = await storeService.getAllCustomers(p);
-      setCustomers(custList);
+      if (can('orders.read') || can('reports.read')) {
+        const ordersList = await storeService.getAllAdminOrders('', p);
+        setOrders(ordersList);
+        setRecentOrders(ordersList.slice(0, 8));
+      }
+      if (can('products.read')) {
+        const productsList = await storeService.getAllAdminProducts(p);
+        setProducts(productsList);
+        setBestProducts(productsList.slice(0, 6));
+      }
+      if (can('customers.read')) {
+        const custList = await storeService.getAllCustomers(p);
+        setCustomers(custList);
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -2122,6 +2297,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveProduct = async (e?: React.FormEvent) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!editingProduct) return;
+
+    const requiredProductPerm = editingProduct.id ? 'products.update' : 'products.create';
+    if (!hasAdminPermission(requiredProductPerm)) {
+      showToast('Permission denied for this product action', 'error');
+      return;
+    }
 
     const trimmedTitle = (editingProduct.name || '').trim();
     if (!trimmedTitle) {
@@ -2232,6 +2413,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteProduct = async (id?: number | string, name?: string) => {
     if (!id) return;
+    if (!hasAdminPermission('products.delete')) {
+      showToast('You do not have permission to delete products', 'error');
+      return;
+    }
     if (!confirm(`Are you sure you want to delete "${name || 'this product'}"?`)) return;
 
     try {
@@ -2249,6 +2434,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleFeatured = async (product: Product) => {
+    if (!hasAdminPermission('products.update')) {
+      showToast('You do not have permission to update products', 'error');
+      return;
+    }
     try {
       const isCurrentlyFeatured = Boolean(product.featured && product.featured !== 0);
       const newFeatured = isCurrentlyFeatured ? 0 : 1;
@@ -2265,6 +2454,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleHotDeal = async (product: Product) => {
+    if (!hasAdminPermission('products.update')) {
+      showToast('You do not have permission to update products', 'error');
+      return;
+    }
     try {
       const nextVal = !product.is_hot_deal;
       await storeService.updateProduct(product.id, { is_hot_deal: nextVal }, password);
@@ -2280,6 +2473,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleFlashSale = async (product: Product) => {
+    if (!hasAdminPermission('products.update')) {
+      showToast('You do not have permission to update products', 'error');
+      return;
+    }
     try {
       const nextVal = !product.is_flash_sale;
       await storeService.updateProduct(product.id, { is_flash_sale: nextVal }, password);
@@ -2295,6 +2492,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleNewArrival = async (product: Product) => {
+    if (!hasAdminPermission('products.update')) {
+      showToast('You do not have permission to update products', 'error');
+      return;
+    }
     try {
       const nextVal = !product.is_new_arrival;
       await storeService.updateProduct(product.id, { is_new_arrival: nextVal }, password);
@@ -2310,6 +2511,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleBestSeller = async (product: Product) => {
+    if (!hasAdminPermission('products.update')) {
+      showToast('You do not have permission to update products', 'error');
+      return;
+    }
     try {
       const nextVal = !product.is_best_seller;
       await storeService.updateProduct(product.id, { is_best_seller: nextVal }, password);
@@ -2325,6 +2530,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleQuickStatusUpdate = async (orderId: number | string, newStatus: OrderStatus, note?: string) => {
+    if (!hasAdminPermission('orders.update')) {
+      showToast('You do not have permission to update orders', 'error');
+      return;
+    }
     try {
       await storeService.updateOrderStatus(orderId, newStatus, password, note);
       showToast(`Order status changed to ${newStatus}`, 'success');
@@ -2346,6 +2555,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingOrder) return;
+    if (!hasAdminPermission('orders.update')) {
+      showToast('You do not have permission to update orders', 'error');
+      return;
+    }
 
     try {
       setLoading(true);
@@ -2364,6 +2577,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleOpenEditOrderModal = (ord: Order) => {
+    if (!hasAdminPermission('orders.update')) {
+      showToast('You do not have permission to edit orders', 'error');
+      return;
+    }
     let items = Array.isArray(ord.items) ? [...ord.items] : [];
     // Ensure image_url is populated from catalog if missing
     items = items.map((it) => {
@@ -2505,6 +2722,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteOrder = async (orderId: number | string, orderNumber: string) => {
+    if (!hasAdminPermission('orders.delete')) {
+      showToast('You do not have permission to delete orders', 'error');
+      return;
+    }
     if (!confirm(`Are you sure you want to delete order #${orderNumber}?`)) return;
 
     try {
@@ -2905,105 +3126,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // AUTHENTICATION LOGIN SCREEN
   // ====================================================
   if (!isAuthenticated) {
-    if (showForgotPassword) {
-      return (
-        <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center p-4 selection:bg-emerald-500 selection:text-white">
-          <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-8 shadow-2xl text-white space-y-6 animate-fade-in">
-            <button
-              type="button"
-              onClick={() => {
-                setShowForgotPassword(false);
-                setResetStatus(null);
-              }}
-              className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Admin Login</span>
-            </button>
-
-            <div className="text-center space-y-2">
-              <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-zinc-800 border border-zinc-700 text-emerald-400 mb-1 shadow-inner">
-                <KeyRound className="w-7 h-7" />
-              </div>
-              <h1 className="text-2xl font-black tracking-tight text-white">
-                Forgot Password?
-              </h1>
-              <p className="text-xs text-zinc-400">
-                Enter your registered admin email to receive an official Firebase password reset link.
-              </p>
-            </div>
-
-            <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-zinc-300 uppercase tracking-wider mb-1.5">
-                  Authorized Admin Email
-                </label>
-                <div className="relative">
-                  <input
-                    type="email"
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    placeholder="moonlofiofficial@gmail.com"
-                    required
-                    className="w-full bg-zinc-950 border border-zinc-700 text-white rounded-xl pl-10 pr-4 py-3 text-sm focus:outline-none focus:border-emerald-500 transition-colors"
-                  />
-                  <Mail className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3.5" />
-                </div>
-              </div>
-
-              {resetStatus && (
-                <div
-                  className={`p-3.5 rounded-xl border text-xs font-medium flex items-start gap-2.5 ${
-                    resetStatus.type === 'success'
-                      ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300'
-                      : 'bg-rose-950/60 border-rose-800 text-rose-300'
-                  }`}
-                >
-                  {resetStatus.type === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-                  )}
-                  <span className="leading-relaxed">{resetStatus.message}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={resetLoading}
-                className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-sm transition-all shadow-lg hover:shadow-emerald-500/20 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
-              >
-                {resetLoading ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Sending Reset Link via Firebase...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mail className="w-4 h-4" />
-                    <span>Send Password Reset Email</span>
-                  </>
-                )}
-              </button>
-            </form>
-
-            <div className="pt-2 text-center border-t border-zinc-800/80">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowForgotPassword(false);
-                  setResetStatus(null);
-                }}
-                className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer"
-              >
-                Return to Login
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
     return (
       <div className="min-h-screen bg-[#e6ecf4] flex flex-col items-center justify-center p-4 selection:bg-blue-600 selection:text-white">
         {/* Neumorphic 3D Circle Disc matching Image 1 & Image 2 */}
@@ -3087,17 +3209,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* Footer Sub-links */}
         <div className="mt-8 flex items-center gap-3 text-xs text-[#718096] font-medium">
-          <button
-            type="button"
-            onClick={() => {
-              setShowForgotPassword(true);
-              setResetStatus(null);
-              setResetEmail(AUTHORIZED_ADMIN_EMAIL);
-            }}
-            className="hover:text-[#2b6cb0] transition-colors cursor-pointer"
-          >
-            Forgot Password?
-          </button>
           {onBackToStore && (
             <>
               <span>•</span>
@@ -3254,603 +3365,700 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* Real-Time Live Visitors Beacon in Sidebar - Clickable */}
-          <button
-            type="button"
-            onClick={() => handleTabChange('traffic')}
-            className={`w-full text-left rounded-2xl p-3 flex items-center justify-between shadow-xs transition-all cursor-pointer border group ${
-              currentTab === 'traffic'
-                ? 'bg-emerald-950 border-emerald-500 ring-1 ring-emerald-500/50 shadow-md shadow-emerald-500/20'
-                : 'bg-zinc-900/90 border-emerald-500/25 hover:border-emerald-400/60 hover:bg-zinc-900'
-            }`}
-            title="ক্লিক করে লাইভ গ্রাহক ভিজিটর ও রিয়েল-টাইম ট্রাফিক দেখুন"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="relative flex h-2.5 w-2.5 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+          {/* Logged-in Account Identity & Role Badge */}
+          <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 px-3 py-2.5 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-black uppercase tracking-wider ${
+                adminRole === 'main_admin'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+              }`}>
+                <ShieldCheck className="w-3 h-3" />
+                {adminRole === 'main_admin' ? 'Main Admin' : 'Employee'}
               </span>
-              <div className="min-w-0">
-                <span className="text-xs font-bold text-zinc-200 block truncate group-hover:text-white transition-colors">
-                  Live Visitors
+              {adminRole === 'employee_admin' && (
+                <span className="text-[10px] font-bold text-zinc-400">
+                  {adminPermissions.length} perms
                 </span>
-                <span className="text-[10px] text-emerald-400 font-medium block truncate">
-                  {trafficAnalytics?.today_visitors ?? totals?.traffic?.today_visitors ?? 0} জন আজ ভিজিট ➔
-                </span>
-              </div>
+              )}
             </div>
-            <span className="text-xs font-black text-emerald-300 bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 rounded-lg shrink-0">
-              {trafficAnalytics?.live_now ?? totals?.traffic?.live_now ?? 0} জন লাইভ
-            </span>
-          </button>
+            <p className="text-xs font-bold text-zinc-200 truncate" title={username}>
+              {adminFullName || username || 'Admin'}
+            </p>
+            {adminFullName && username && (
+              <p className="text-[10px] text-zinc-500 truncate" title={username}>
+                {username}
+              </p>
+            )}
+          </div>
 
-          {/* Navigation Links */}
-          <nav className="space-y-1">
-            {/* 1. Dashboard Overview */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('overview')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'overview'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>Dashboard</span>
-            </button>
-
-            {/* 2. Live Traffic & Visitor Analytics (New Dedicated Tab) */}
+          {/* Real-Time Live Visitors Beacon in Sidebar - Permission-Gated */}
+          {canAccessAdminTab('traffic') && (
             <button
               type="button"
               onClick={() => handleTabChange('traffic')}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              className={`w-full text-left rounded-2xl p-3 flex items-center justify-between shadow-xs transition-all cursor-pointer border group ${
                 currentTab === 'traffic'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                  ? 'bg-emerald-950 border-emerald-500 ring-1 ring-emerald-500/50 shadow-md shadow-emerald-500/20'
+                  : 'bg-zinc-900/90 border-emerald-500/25 hover:border-emerald-400/60 hover:bg-zinc-900'
               }`}
+              title="ক্লিক করে লাইভ গ্রাহক ভিজিটর ও রিয়েল-টাইম ট্রাফিক দেখুন"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <Activity className={`w-4 h-4 shrink-0 ${currentTab === 'traffic' ? 'text-zinc-950' : 'text-emerald-400 animate-pulse'}`} />
-                <span className="truncate">Traffic & Visitors</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                </span>
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-zinc-200 block truncate group-hover:text-white transition-colors">
+                    Live Visitors
+                  </span>
+                  <span className="text-[10px] text-emerald-400 font-medium block truncate">
+                    {trafficAnalytics?.today_visitors ?? totals?.traffic?.today_visitors ?? 0} জন আজ ভিজিট ➔
+                  </span>
+                </div>
               </div>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded-full font-black ${
-                  currentTab === 'traffic'
-                    ? 'bg-zinc-950 text-emerald-400'
-                    : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/30'
-                }`}
-              >
-                {trafficAnalytics?.live_now ?? totals?.traffic?.live_now ?? 0} Live
+              <span className="text-xs font-black text-emerald-300 bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 rounded-lg shrink-0">
+                {trafficAnalytics?.live_now ?? totals?.traffic?.live_now ?? 0} জন লাইভ
               </span>
             </button>
+          )}
 
-            {/* Expandable Products Menu */}
-            <div className="space-y-1">
+          {/* Navigation Links (Strictly Permission-Filtered) */}
+          <nav className="space-y-1">
+            {/* 1. Dashboard Overview */}
+            {canAccessAdminTab('overview') && (
               <button
                 type="button"
-                onClick={() => {
-                  setIsProductsMenuExpanded((prev) => !prev);
-                  if (!['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(currentTab)) {
-                    handleTabChange('products');
-                  }
-                }}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer select-none ${
-                  ['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(currentTab)
-                    ? 'bg-zinc-900 text-emerald-400 border border-emerald-500/25 shadow-xs font-black'
+                onClick={() => handleTabChange('overview')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'overview'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <LayoutDashboard className="w-4 h-4 shrink-0" />
+                <span>Dashboard</span>
+              </button>
+            )}
+
+            {/* 2. Live Traffic & Visitor Analytics */}
+            {canAccessAdminTab('traffic') && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('traffic')}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'traffic'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
                     : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <Package className="w-4 h-4 shrink-0 text-emerald-400" />
-                  <span className="truncate">Products</span>
+                  <Activity className={`w-4 h-4 shrink-0 ${currentTab === 'traffic' ? 'text-zinc-950' : 'text-emerald-400 animate-pulse'}`} />
+                  <span className="truncate">Traffic & Visitors</span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-zinc-800 text-zinc-300">
-                    {products.length}
-                  </span>
-                  {isProductsMenuExpanded ? (
-                    <ChevronDown className="w-4 h-4 text-emerald-400 transition-transform duration-200" />
-                  ) : (
-                    <ChevronRight className="w-4 h-4 text-zinc-400 transition-transform duration-200" />
-                  )}
-                </div>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-black ${
+                    currentTab === 'traffic'
+                      ? 'bg-zinc-950 text-emerald-400'
+                      : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/30'
+                  }`}
+                >
+                  {trafficAnalytics?.live_now ?? totals?.traffic?.live_now ?? 0} Live
+                </span>
               </button>
+            )}
 
-              {/* Submenu Items */}
-              {isProductsMenuExpanded && (
-                <div className="pl-3.5 pr-1 py-1 space-y-1 border-l-2 border-emerald-500/30 ml-4 animate-in fade-in slide-in-from-top-1 duration-150">
-                  {/* 1. Inventory */}
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('products')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'products'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <Boxes className="w-3.5 h-3.5 shrink-0" />
-                    <span>Inventory</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'products'
-                          ? 'bg-zinc-950 text-emerald-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {products.length}
-                    </span>
-                  </button>
+            {/* Expandable Products & Taxonomy Menu */}
+            {(canAccessAdminTab('products') || hasAdminPermission('products.create') || canAccessAdminTab('categories')) && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProductsMenuExpanded((prev) => !prev);
+                    if (!['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(currentTab)) {
+                      if (canAccessAdminTab('products')) {
+                        handleTabChange('products');
+                      } else if (canAccessAdminTab('categories')) {
+                        handleTabChange('categories');
+                      }
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer select-none ${
+                    ['products', 'categories', 'subcategories', 'product_types', 'brands'].includes(currentTab)
+                      ? 'bg-zinc-900 text-emerald-400 border border-emerald-500/25 shadow-xs font-black'
+                      : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Package className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span className="truncate">Products</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canAccessAdminTab('products') && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-zinc-800 text-zinc-300">
+                        {products.length}
+                      </span>
+                    )}
+                    {isProductsMenuExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-emerald-400 transition-transform duration-200" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-zinc-400 transition-transform duration-200" />
+                    )}
+                  </div>
+                </button>
 
-                  {/* 2. Add New Product */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('products', 'new');
-                      handleOpenAddProduct();
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border active:scale-95 ${
-                      isProductModalOpen && (!editingProduct || !editingProduct.id)
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-xs'
-                        : 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40 border-emerald-500/20'
-                    }`}
-                  >
-                    <PlusCircle className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                    <span>Add New Product</span>
-                  </button>
+                {/* Submenu Items */}
+                {isProductsMenuExpanded && (
+                  <div className="pl-3.5 pr-1 py-1 space-y-1 border-l-2 border-emerald-500/30 ml-4 animate-in fade-in slide-in-from-top-1 duration-150">
+                    {/* 1. Inventory */}
+                    {canAccessAdminTab('products') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('products')}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          currentTab === 'products'
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                        }`}
+                      >
+                        <Boxes className="w-3.5 h-3.5 shrink-0" />
+                        <span>Inventory</span>
+                        <span
+                          className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                            currentTab === 'products'
+                              ? 'bg-zinc-950 text-emerald-400'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {products.length}
+                        </span>
+                      </button>
+                    )}
 
-                  {/* 2b. Import from Excel */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsExcelImportModalOpen(true);
-                      if (isMobileSidebarOpen) setIsMobileSidebarOpen(false);
-                    }}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border text-emerald-300 hover:text-white hover:bg-emerald-950/80 border-emerald-500/40 active:scale-95 bg-emerald-950/30"
-                  >
-                    <div className="flex items-center gap-2">
-                      <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                      <span>এক্সেল আপলোড (Excel)</span>
-                    </div>
-                    <span className="text-[9px] px-1.5 py-0.5 rounded font-black bg-emerald-500 text-zinc-950">
-                      NEW
-                    </span>
-                  </button>
+                    {/* 2. Add New Product */}
+                    {hasAdminPermission('products.create') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (canAccessAdminTab('products')) {
+                            handleTabChange('products', 'new');
+                          }
+                          handleOpenAddProduct();
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border active:scale-95 ${
+                          isProductModalOpen && (!editingProduct || !editingProduct.id)
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-xs'
+                            : 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40 border-emerald-500/20'
+                        }`}
+                      >
+                        <PlusCircle className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                        <span>Add New Product</span>
+                      </button>
+                    )}
 
-                  {/* 3. Brands */}
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('brands')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'brands'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <Tag className="w-3.5 h-3.5 shrink-0" />
-                    <span>Brands</span>
-                    {dbBrands.length > 0 && (
-                      <span
-                        className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                    {/* 2b. Import from Excel */}
+                    {hasAdminPermission('products.create') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsExcelImportModalOpen(true);
+                          if (isMobileSidebarOpen) setIsMobileSidebarOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border text-emerald-300 hover:text-white hover:bg-emerald-950/80 border-emerald-500/40 active:scale-95 bg-emerald-950/30"
+                      >
+                        <div className="flex items-center gap-2">
+                          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                          <span>এক্সেল আপলোড (Excel)</span>
+                        </div>
+                        <span className="text-[9px] px-1.5 py-0.5 rounded font-black bg-emerald-500 text-zinc-950">
+                          NEW
+                        </span>
+                      </button>
+                    )}
+
+                    {/* 3. Brands */}
+                    {canAccessAdminTab('brands') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('brands')}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           currentTab === 'brands'
-                            ? 'bg-zinc-950 text-emerald-400'
-                            : 'bg-zinc-800 text-zinc-400'
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
                         }`}
                       >
-                        {dbBrands.length}
-                      </span>
+                        <Tag className="w-3.5 h-3.5 shrink-0" />
+                        <span>Brands</span>
+                        {dbBrands.length > 0 && (
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'brands'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {dbBrands.length}
+                          </span>
+                        )}
+                      </button>
                     )}
-                  </button>
 
-                  {/* 4. Categories */}
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('categories')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'categories'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <FolderTree className="w-3.5 h-3.5 shrink-0" />
-                    <span>Categories</span>
-                    {dbCategories.length > 0 && (
-                      <span
-                        className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                    {/* 4. Categories */}
+                    {canAccessAdminTab('categories') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('categories')}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           currentTab === 'categories'
-                            ? 'bg-zinc-950 text-emerald-400'
-                            : 'bg-zinc-800 text-zinc-400'
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
                         }`}
                       >
-                        {dbCategories.length}
-                      </span>
+                        <FolderTree className="w-3.5 h-3.5 shrink-0" />
+                        <span>Categories</span>
+                        {dbCategories.length > 0 && (
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'categories'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {dbCategories.length}
+                          </span>
+                        )}
+                      </button>
                     )}
-                  </button>
 
-                  {/* 5. Subcategories */}
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('subcategories')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'subcategories'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5 shrink-0" />
-                    <span>Subcategories</span>
-                    {dbSubCategories.length > 0 && (
-                      <span
-                        className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                    {/* 5. Subcategories */}
+                    {canAccessAdminTab('subcategories') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('subcategories')}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           currentTab === 'subcategories'
-                            ? 'bg-zinc-950 text-emerald-400'
-                            : 'bg-zinc-800 text-zinc-400'
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
                         }`}
                       >
-                        {dbSubCategories.length}
-                      </span>
+                        <Layers className="w-3.5 h-3.5 shrink-0" />
+                        <span>Subcategories</span>
+                        {dbSubCategories.length > 0 && (
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'subcategories'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {dbSubCategories.length}
+                          </span>
+                        )}
+                      </button>
                     )}
-                  </button>
 
-                  {/* 6. Product Types */}
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('product_types')}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'product_types'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                    <span>Product Types</span>
-                    {availableProductTypes.length > 0 && (
-                      <span
-                        className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                    {/* 6. Product Types */}
+                    {canAccessAdminTab('product_types') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('product_types')}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           currentTab === 'product_types'
-                            ? 'bg-zinc-950 text-emerald-400'
-                            : 'bg-zinc-800 text-zinc-400'
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
                         }`}
                       >
-                        {availableProductTypes.length}
-                      </span>
+                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                        <span>Product Types</span>
+                        {availableProductTypes.length > 0 && (
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'product_types'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {availableProductTypes.length}
+                          </span>
+                        )}
+                      </button>
                     )}
-                  </button>
-                </div>
-              )}
-            </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Banners & Slider */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('banners')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'banners'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Sliders className="w-4 h-4 shrink-0" />
-              <span>Banners & Slider</span>
-              <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'banners' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
-                {settingsForm.hero_banners?.length || 3}
-              </span>
-            </button>
+            {canAccessAdminTab('banners') && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('banners')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'banners'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <Sliders className="w-4 h-4 shrink-0" />
+                <span>Banners & Slider</span>
+                <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'banners' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
+                  {settingsForm.hero_banners?.length || 3}
+                </span>
+              </button>
+            )}
 
             {/* ====================================================
                 ORDERS (EXPANDABLE PARENT & SUBMENUS)
             ==================================================== */}
-            <div className="space-y-1">
+            {(canAccessAdminTab('orders') || canAccessAdminTab('order_analytics')) && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (currentTab !== 'orders' && currentTab !== 'order_analytics') {
+                      if (canAccessAdminTab('orders')) {
+                        handleTabChange('orders', undefined, '');
+                      } else if (canAccessAdminTab('order_analytics')) {
+                        handleTabChange('order_analytics', 'analytics');
+                      }
+                    }
+                    setIsOrdersMenuExpanded(!isOrdersMenuExpanded);
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer select-none ${
+                    ['orders', 'order_analytics'].includes(currentTab)
+                      ? 'bg-zinc-900 text-emerald-400 border border-emerald-500/25 shadow-xs font-black'
+                      : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ShoppingBag className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span className="truncate">Orders</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {orders.filter((o) => o.status === 'Pending').length > 0 ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-amber-500 text-zinc-950 animate-pulse">
+                        {orders.filter((o) => o.status === 'Pending').length} new
+                      </span>
+                    ) : (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-zinc-800 text-zinc-300">
+                        {orders.length}
+                      </span>
+                    )}
+                    {isOrdersMenuExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-emerald-400 transition-transform duration-200" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-zinc-400 transition-transform duration-200" />
+                    )}
+                  </div>
+                </button>
+
+                {/* Orders Submenu */}
+                {isOrdersMenuExpanded && (
+                  <div className="pl-3.5 pr-1 py-1 space-y-1 border-l-2 border-emerald-500/30 ml-4 animate-in fade-in slide-in-from-top-1 duration-150">
+                    {canAccessAdminTab('orders') && (
+                      <>
+                        {/* 1. All Orders */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'all', '');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && orderStatusFilter === '' && ordersViewMode === 'list'
+                              ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                          <span>All Orders</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && orderStatusFilter === '' && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.length}
+                          </span>
+                        </button>
+
+                        {/* 2. Pending */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'pending', 'Pending');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'pending' && ordersViewMode === 'list'
+                              ? 'bg-amber-500 text-zinc-950 font-black shadow-sm'
+                              : 'text-amber-400/90 hover:text-amber-300 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                          <span>Pending</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'pending' && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-amber-400'
+                                : orders.filter((o) => o.status === 'Pending').length > 0
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.filter((o) => o.status === 'Pending').length}
+                          </span>
+                        </button>
+
+                        {/* 3. Processing */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'processing', 'Processing');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'processing' && ordersViewMode === 'list'
+                              ? 'bg-blue-500 text-white font-black shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <PackageCheck className="w-3.5 h-3.5 shrink-0 text-blue-400" />
+                          <span>Processing</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'processing' && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-blue-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.filter((o) => o.status === 'Processing' || o.status === 'Confirmed').length}
+                          </span>
+                        </button>
+
+                        {/* 4. Shipped */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'shipped', 'Shipped');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'shipped' && ordersViewMode === 'list'
+                              ? 'bg-indigo-500 text-white font-black shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <Truck className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                          <span>Shipped</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'shipped' && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-indigo-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.filter((o) => o.status === 'Shipped').length}
+                          </span>
+                        </button>
+
+                        {/* 5. Delivered / Completed */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'delivered', 'Delivered');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && (orderStatusFilter.toLowerCase() === 'delivered' || orderStatusFilter.toLowerCase() === 'completed') && ordersViewMode === 'list'
+                              ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                          <span>Delivered / Completed</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && (orderStatusFilter.toLowerCase() === 'delivered' || orderStatusFilter.toLowerCase() === 'completed') && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-emerald-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.filter((o) => o.status === 'Delivered').length}
+                          </span>
+                        </button>
+
+                        {/* 6. Cancelled */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleTabChange('orders', 'cancelled', 'Cancelled');
+                            setOrdersViewMode('list');
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                            currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'cancelled' && ordersViewMode === 'list'
+                              ? 'bg-rose-500 text-white font-black shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
+                          }`}
+                        >
+                          <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                          <span>Cancelled</span>
+                          <span
+                            className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                              currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'cancelled' && ordersViewMode === 'list'
+                                ? 'bg-zinc-950 text-rose-400'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            {orders.filter((o) => o.status === 'Cancelled' || o.status === 'Returned').length}
+                          </span>
+                        </button>
+                      </>
+                    )}
+
+                    {/* 7. Order Analytics */}
+                    {canAccessAdminTab('order_analytics') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleTabChange('order_analytics', 'analytics');
+                          setOrdersViewMode('analytics');
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                          currentTab === 'order_analytics' || (currentTab === 'orders' && ordersViewMode === 'analytics')
+                            ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
+                            : 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40'
+                        }`}
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Order Analytics</span>
+                        <span
+                          className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
+                            currentTab === 'order_analytics' || (currentTab === 'orders' && ordersViewMode === 'analytics')
+                              ? 'bg-zinc-950 text-emerald-400'
+                              : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/30'
+                          }`}
+                        >
+                          Metrics
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Customers */}
+            {canAccessAdminTab('customers') && (
               <button
                 type="button"
-                onClick={() => {
-                  if (currentTab !== 'orders' && currentTab !== 'order_analytics') {
-                    handleTabChange('orders', undefined, '');
-                  }
-                  setIsOrdersMenuExpanded(!isOrdersMenuExpanded);
-                }}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer select-none ${
-                  ['orders', 'order_analytics'].includes(currentTab)
-                    ? 'bg-zinc-900 text-emerald-400 border border-emerald-500/25 shadow-xs font-black'
+                onClick={() => handleTabChange('customers')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'customers'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
                     : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <ShoppingBag className="w-4 h-4 shrink-0 text-emerald-400" />
-                  <span className="truncate">Orders</span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {orders.filter((o) => o.status === 'Pending').length > 0 ? (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-amber-500 text-zinc-950 animate-pulse">
-                      {orders.filter((o) => o.status === 'Pending').length} new
-                    </span>
-                  ) : (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-zinc-800 text-zinc-300">
-                      {orders.length}
-                    </span>
-                  )}
-                  {isOrdersMenuExpanded ? (
-                    <ChevronDown className="w-4 h-4 text-emerald-400 transition-transform duration-200" />
-                  ) : (
-                    <ChevronRight className="w-4 h-4 text-zinc-400 transition-transform duration-200" />
-                  )}
-                </div>
+                <Users className="w-4 h-4 shrink-0" />
+                <span>Customers</span>
+                {customers.length > 0 && (
+                  <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'customers' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
+                    {customers.length}
+                  </span>
+                )}
               </button>
-
-              {/* Orders Submenu */}
-              {isOrdersMenuExpanded && (
-                <div className="pl-3.5 pr-1 py-1 space-y-1 border-l-2 border-emerald-500/30 ml-4 animate-in fade-in slide-in-from-top-1 duration-150">
-                  {/* 1. All Orders */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'all', '');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && orderStatusFilter === '' && ordersViewMode === 'list'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                    <span>All Orders</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && orderStatusFilter === '' && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-emerald-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.length}
-                    </span>
-                  </button>
-
-                  {/* 2. Pending */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'pending', 'Pending');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'pending' && ordersViewMode === 'list'
-                        ? 'bg-amber-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-amber-400/90 hover:text-amber-300 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                    <span>Pending</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'pending' && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-amber-400'
-                          : orders.filter((o) => o.status === 'Pending').length > 0
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.filter((o) => o.status === 'Pending').length}
-                    </span>
-                  </button>
-
-                  {/* 3. Processing */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'processing', 'Processing');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'processing' && ordersViewMode === 'list'
-                        ? 'bg-blue-500 text-white font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <PackageCheck className="w-3.5 h-3.5 shrink-0 text-blue-400" />
-                    <span>Processing</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'processing' && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-blue-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.filter((o) => o.status === 'Processing' || o.status === 'Confirmed').length}
-                    </span>
-                  </button>
-
-                  {/* 4. Shipped */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'shipped', 'Shipped');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'shipped' && ordersViewMode === 'list'
-                        ? 'bg-indigo-500 text-white font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <Truck className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
-                    <span>Shipped</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'shipped' && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-indigo-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.filter((o) => o.status === 'Shipped').length}
-                    </span>
-                  </button>
-
-                  {/* 5. Delivered / Completed */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'delivered', 'Delivered');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && (orderStatusFilter.toLowerCase() === 'delivered' || orderStatusFilter.toLowerCase() === 'completed') && ordersViewMode === 'list'
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                    <span>Delivered / Completed</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && (orderStatusFilter.toLowerCase() === 'delivered' || orderStatusFilter.toLowerCase() === 'completed') && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-emerald-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.filter((o) => o.status === 'Delivered').length}
-                    </span>
-                  </button>
-
-                  {/* 6. Cancelled */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('orders', 'cancelled', 'Cancelled');
-                      setOrdersViewMode('list');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'cancelled' && ordersViewMode === 'list'
-                        ? 'bg-rose-500 text-white font-black shadow-sm'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80'
-                    }`}
-                  >
-                    <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-                    <span>Cancelled</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'orders' && orderStatusFilter.toLowerCase() === 'cancelled' && ordersViewMode === 'list'
-                          ? 'bg-zinc-950 text-rose-400'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {orders.filter((o) => o.status === 'Cancelled' || o.status === 'Returned').length}
-                    </span>
-                  </button>
-
-                  {/* 7. Order Analytics */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('order_analytics', 'analytics');
-                      setOrdersViewMode('analytics');
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      currentTab === 'order_analytics' || (currentTab === 'orders' && ordersViewMode === 'analytics')
-                        ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm'
-                        : 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40'
-                    }`}
-                  >
-                    <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Order Analytics</span>
-                    <span
-                      className={`ml-auto text-[9px] px-1.5 py-0.5 rounded-md font-bold ${
-                        currentTab === 'order_analytics' || (currentTab === 'orders' && ordersViewMode === 'analytics')
-                          ? 'bg-zinc-950 text-emerald-400'
-                          : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/30'
-                      }`}
-                    >
-                      Metrics
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Customers */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('customers')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'customers'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Customers</span>
-              {customers.length > 0 && (
-                <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'customers' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
-                  {customers.length}
-                </span>
-              )}
-            </button>
+            )}
 
             {/* AI Assistant */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('ai-assistant')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'ai-assistant'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Bot className="w-4 h-4 shrink-0" />
-              <span>AI Assistant</span>
-              <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'ai-assistant' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-emerald-400'}`}>
-                Active
-              </span>
-            </button>
+            {canAccessAdminTab('ai-assistant') && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('ai-assistant')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'ai-assistant'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <Bot className="w-4 h-4 shrink-0" />
+                <span>AI Assistant</span>
+                <span className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-bold ${currentTab === 'ai-assistant' ? 'bg-zinc-950 text-emerald-400' : 'bg-zinc-800 text-emerald-400'}`}>
+                  Active
+                </span>
+              </button>
+            )}
 
             {/* Payment & Accounts Direct Button */}
-            <button
-              type="button"
-              onClick={() => {
-                handleTabChange('settings');
-                setSettingsSubTab('payment');
-              }}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'settings' && settingsSubTab === 'payment'
-                  ? 'bg-rose-600 text-white font-black shadow-md shadow-rose-600/30'
-                  : 'hover:bg-zinc-900 text-rose-400 hover:text-rose-300'
-              }`}
-            >
-              <CreditCard className="w-4 h-4 shrink-0 text-rose-500" />
-              <span>Payment & Accounts</span>
-              <span className="ml-auto text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-extrabold border border-rose-500/30">
-                বিকাশ/নগদ
-              </span>
-            </button>
+            {canAccessAdminTab('settings') && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleTabChange('settings');
+                  setSettingsSubTab('payment');
+                }}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'settings' && settingsSubTab === 'payment'
+                    ? 'bg-rose-600 text-white font-black shadow-md shadow-rose-600/30'
+                    : 'hover:bg-zinc-900 text-rose-400 hover:text-rose-300'
+                }`}
+              >
+                <CreditCard className="w-4 h-4 shrink-0 text-rose-500" />
+                <span>Payment & Accounts</span>
+                <span className="ml-auto text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-extrabold border border-rose-500/30">
+                  বিকাশ/নগদ
+                </span>
+              </button>
+            )}
 
             {/* Settings */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('settings')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'settings' && settingsSubTab !== 'payment'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <SettingsIcon className="w-4 h-4 shrink-0" />
-              <span>Settings</span>
-            </button>
+            {canAccessAdminTab('settings') && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('settings')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'settings' && settingsSubTab !== 'payment'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <SettingsIcon className="w-4 h-4 shrink-0" />
+                <span>Settings</span>
+              </button>
+            )}
+
+            {/* Employee Management (Main Admin ONLY) */}
+            {adminRole === 'main_admin' && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('employees')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'employees'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Employee Management</span>
+              </button>
+            )}
 
             {/* About Us Page */}
-            <button
-              type="button"
-              onClick={() => handleTabChange('about')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                currentTab === 'about'
-                  ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
-                  : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Info className="w-4 h-4 shrink-0" />
-              <span>About Us (আমাদের সম্পর্কে)</span>
-            </button>
+            {canAccessAdminTab('about') && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('about')}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  currentTab === 'about'
+                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-md shadow-emerald-500/20'
+                    : 'hover:bg-zinc-900 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <Info className="w-4 h-4 shrink-0" />
+                <span>About Us (আমাদের সম্পর্কে)</span>
+              </button>
+            )}
           </nav>
         </div>
 
@@ -3859,9 +4067,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (typeof window !== 'undefined') {
-                window.open('https://maxorabd.com/', '_blank', 'noopener,noreferrer');
-              } else if (onBackToStore) {
+              if (onBackToStore) {
                 onBackToStore();
               }
             }}
@@ -3874,8 +4080,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => {
-              setCurrentTab('settings');
-              setSettingsSubTab('security');
+              setChangePassStatus(null);
+              setCurrentPasswordInput('');
+              setNewPasswordInput('');
+              setConfirmPasswordInput('');
+              setIsChangePasswordModalOpen(true);
+              setIsMobileSidebarOpen(false);
             }}
             className="w-full flex items-center justify-center gap-2 py-2 px-3 text-amber-400 hover:text-amber-300 text-xs font-bold transition-colors cursor-pointer rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30"
           >
@@ -5253,43 +5463,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('categories')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-zinc-200 text-zinc-700 font-bold text-xs hover:bg-zinc-50 shadow-xs transition-all cursor-pointer"
-                  >
-                    <FolderTree className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>Categories ({dbCategories.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange('brands')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-zinc-200 text-zinc-700 font-bold text-xs hover:bg-zinc-50 shadow-xs transition-all cursor-pointer"
-                  >
-                    <Tag className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>Brands ({dbBrands.length})</span>
-                  </button>
+                  {hasAdminPermission('taxonomy.manage') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('categories')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-zinc-200 text-zinc-700 font-bold text-xs hover:bg-zinc-50 shadow-xs transition-all cursor-pointer"
+                      >
+                        <FolderTree className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Categories ({dbCategories.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTabChange('brands')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-zinc-200 text-zinc-700 font-bold text-xs hover:bg-zinc-50 shadow-xs transition-all cursor-pointer"
+                      >
+                        <Tag className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Brands ({dbBrands.length})</span>
+                      </button>
+                    </>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setIsExcelImportModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs sm:text-sm shadow-md shadow-emerald-600/30 transition-all cursor-pointer active:scale-95 ring-1 ring-emerald-400/50"
-                    title="এক্সেল ফাইল দিয়ে এক ক্লিকে অনেকগুলো প্রোডাক্ট আপলোড করুন"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-white" />
-                    <span>📊 এক্সেল থেকে আপলোড (Excel)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleTabChange('products', 'new');
-                      handleOpenAddProduct();
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer active:scale-95"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Add New Product</span>
-                  </button>
+                  {hasAdminPermission('products.create') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsExcelImportModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs sm:text-sm shadow-md shadow-emerald-600/30 transition-all cursor-pointer active:scale-95 ring-1 ring-emerald-400/50"
+                        title="এক্সেল ফাইল দিয়ে এক ক্লিকে অনেকগুলো প্রোডাক্ট আপলোড করুন"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-white" />
+                        <span>📊 এক্সেল থেকে আপলোড (Excel)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleTabChange('products', 'new');
+                          handleOpenAddProduct();
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer active:scale-95"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Add New Product</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -5773,7 +5991,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       : 'bg-zinc-100 text-zinc-400 hover:bg-zinc-200'
                                   }`}
                                 >
-                                  <span>{p.is_best_seller ? '⭐ Best' : '⭐ Off'}</span>
+                                  <span>{p.is_best_seller ? '★ Best' : '☆ Off'}</span>
                                 </button>
                               </div>
                             </div>
@@ -5829,80 +6047,86 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <Palette className="w-3.5 h-3.5" />
                                 <span>Colors {p.colors && p.colors.length > 0 ? `(${p.colors.length})` : ''}</span>
                               </button>
-                              <button
-                                onClick={() => {
-                                  const validSlug = p.slug?.trim() || (p.name ? generateSlug(p.name) : '');
-                                  const currentLink = p.product_link?.trim() || '';
-                                  const initialLink = (!currentLink || currentLink.includes('?product=') || currentLink.includes('maxora-admin'))
-                                    ? (validSlug ? `${CUSTOMER_STOREFRONT_URL}/product/${validSlug}` : '')
-                                    : currentLink;
+                              {hasAdminPermission('products.update') && (
+                                <>
+                                  <button
+                                    onClick={() => {
+                                      const validSlug = p.slug?.trim() || (p.name ? generateSlug(p.name) : '');
+                                      const currentLink = p.product_link?.trim() || '';
+                                      const initialLink = (!currentLink || currentLink.includes('?product=') || currentLink.includes('maxora-admin'))
+                                        ? (validSlug ? `${CUSTOMER_STOREFRONT_URL}/product/${validSlug}` : '')
+                                        : currentLink;
 
-                                  setEditingProduct({
-                                    ...p,
-                                    sub_category: p.sub_category || '',
-                                    child_category: p.child_category || '',
-                                    product_type: p.product_type || availableProductTypes[0] || 'Standard Product',
-                                    product_link: initialLink,
-                                    images: p.images || [],
-                                    colors: p.colors || [],
-                                    meta_title: p.meta_title || '',
-                                    meta_description: p.meta_description || '',
-                                    meta_keywords: p.meta_keywords || '',
-                                    slug: validSlug,
-                                    brand: p.brand || 'Maxora',
-                                    og_image: p.og_image || p.image_url || '',
-                                  });
-                                  setProductModalTab('seo');
-                                  setIsProductModalOpen(true);
-                                }}
-                                className={`px-2 py-1 ${
-                                  p.meta_keywords
-                                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80'
-                                    : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                                } rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 cursor-pointer`}
-                                title={p.meta_keywords ? `Google SEO Keywords: ${p.meta_keywords}` : 'Configure Google SEO & Keywords'}
-                              >
-                                <Globe className="w-3.5 h-3.5" />
-                                <span>SEO {p.meta_keywords ? '✓' : ''}</span>
-                              </button>
-                              <button
-                                onClick={() => {
-                                  const validSlug = p.slug?.trim() || (p.name ? generateSlug(p.name) : '');
-                                  const currentLink = p.product_link?.trim() || '';
-                                  const initialLink = (!currentLink || currentLink.includes('?product=') || currentLink.includes('maxora-admin'))
-                                    ? (validSlug ? `${CUSTOMER_STOREFRONT_URL}/product/${validSlug}` : '')
-                                    : currentLink;
+                                      setEditingProduct({
+                                        ...p,
+                                        sub_category: p.sub_category || '',
+                                        child_category: p.child_category || '',
+                                        product_type: p.product_type || availableProductTypes[0] || 'Standard Product',
+                                        product_link: initialLink,
+                                        images: p.images || [],
+                                        colors: p.colors || [],
+                                        meta_title: p.meta_title || '',
+                                        meta_description: p.meta_description || '',
+                                        meta_keywords: p.meta_keywords || '',
+                                        slug: validSlug,
+                                        brand: p.brand || 'Maxora',
+                                        og_image: p.og_image || p.image_url || '',
+                                      });
+                                      setProductModalTab('seo');
+                                      setIsProductModalOpen(true);
+                                    }}
+                                    className={`px-2 py-1 ${
+                                      p.meta_keywords
+                                        ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80'
+                                        : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                    } rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 cursor-pointer`}
+                                    title={p.meta_keywords ? `Google SEO Keywords: ${p.meta_keywords}` : 'Configure Google SEO & Keywords'}
+                                  >
+                                    <Globe className="w-3.5 h-3.5" />
+                                    <span>SEO {p.meta_keywords ? '✓' : ''}</span>
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      const validSlug = p.slug?.trim() || (p.name ? generateSlug(p.name) : '');
+                                      const currentLink = p.product_link?.trim() || '';
+                                      const initialLink = (!currentLink || currentLink.includes('?product=') || currentLink.includes('maxora-admin'))
+                                        ? (validSlug ? `${CUSTOMER_STOREFRONT_URL}/product/${validSlug}` : '')
+                                        : currentLink;
 
-                                  setEditingProduct({
-                                    ...p,
-                                    sub_category: p.sub_category || '',
-                                    child_category: p.child_category || '',
-                                    product_type: p.product_type || availableProductTypes[0] || 'Standard Product',
-                                    product_link: initialLink,
-                                    images: p.images || [],
-                                    colors: p.colors || [],
-                                    meta_title: p.meta_title || '',
-                                    meta_description: p.meta_description || '',
-                                    meta_keywords: p.meta_keywords || '',
-                                    slug: validSlug,
-                                    brand: p.brand || 'Maxora',
-                                    og_image: p.og_image || p.image_url || '',
-                                  });
-                                  setProductModalTab('general');
-                                  setIsProductModalOpen(true);
-                                }}
-                                className="p-1.5 text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
-                                title="Edit Product"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteProduct(p.id, p.name)}
-                                className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                                title="Delete Product"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                                      setEditingProduct({
+                                        ...p,
+                                        sub_category: p.sub_category || '',
+                                        child_category: p.child_category || '',
+                                        product_type: p.product_type || availableProductTypes[0] || 'Standard Product',
+                                        product_link: initialLink,
+                                        images: p.images || [],
+                                        colors: p.colors || [],
+                                        meta_title: p.meta_title || '',
+                                        meta_description: p.meta_description || '',
+                                        meta_keywords: p.meta_keywords || '',
+                                        slug: validSlug,
+                                        brand: p.brand || 'Maxora',
+                                        og_image: p.og_image || p.image_url || '',
+                                      });
+                                      setProductModalTab('general');
+                                      setIsProductModalOpen(true);
+                                    }}
+                                    className="p-1.5 text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
+                                    title="Edit Product"
+                                  >
+                                    <Edit2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
+                              {hasAdminPermission('products.delete') && (
+                                <button
+                                  onClick={() => handleDeleteProduct(p.id, p.name)}
+                                  className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                                  title="Delete Product"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -6698,7 +6922,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           {['Shipped', 'Delivered'].includes(ord.status)
                                             ? '✓ Processing'
                                             : ord.status === 'Processing' || ord.status === 'Confirmed'
-                                            ? '● Processing'
+                                            ? '● Processing'
                                             : '○ Processing'}
                                         </span>
                                         <span className="text-zinc-300">→</span>
@@ -6717,7 +6941,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           {ord.status === 'Delivered'
                                             ? '✓ Shipped'
                                             : ord.status === 'Shipped'
-                                            ? '● Shipped'
+                                            ? '● Shipped'
                                             : '○ Shipped'}
                                         </span>
                                         <span className="text-zinc-300">→</span>
@@ -6809,15 +7033,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 {/* 7. Actions */}
                                 <td className="p-4 text-right">
                                   <div className="flex items-center justify-end gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedOrderForCourier(ord)}
-                                      title="Assign Courier or 1-Click Auto Booking (Steadfast / Pathao / Other)"
-                                      className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition-all shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95"
-                                    >
-                                      <Truck className="w-3.5 h-3.5 text-emerald-100" />
-                                      <span>{ord.courier_name ? `🚚 ${ord.courier_name}` : '🚚 কুরিয়ার'}</span>
-                                    </button>
+                                    {hasAdminPermission('orders.update') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedOrderForCourier(ord)}
+                                        title="Assign Courier or 1-Click Auto Booking (Steadfast / Pathao / Other)"
+                                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition-all shadow-xs cursor-pointer flex items-center gap-1.5 active:scale-95"
+                                      >
+                                        <Truck className="w-3.5 h-3.5 text-emerald-100" />
+                                        <span>{ord.courier_name ? `🚚 ${ord.courier_name}` : '🚚 কুরিয়ার'}</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setSelectedOrderForJourney(ord)}
@@ -6835,21 +7061,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     >
                                       <Printer className="w-4 h-4" />
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditOrderModal(ord)}
-                                      className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-xs transition-colors cursor-pointer"
-                                    >
-                                      Edit
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteOrder(ord.id, ord.order_number)}
-                                      title="Delete this order"
-                                      className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
+                                    {hasAdminPermission('orders.update') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditOrderModal(ord)}
+                                        className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-xs transition-colors cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                    )}
+                                    {hasAdminPermission('orders.delete') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteOrder(ord.id, ord.order_number)}
+                                        title="Delete this order"
+                                        className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -7338,12 +7568,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>Admin Security & Password Management</span>
                     </h3>
                     <p className="text-xs text-zinc-500">
-                      Manage and update your administrator credentials securely using Firebase Authentication.
+                      Manage your administrator credentials securely using D1 session authentication.
                     </p>
                   </div>
                   <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Authorized Admin: {AUTHORIZED_ADMIN_EMAIL}</span>
+                    <span>Main Admin: {AUTHORIZED_ADMIN_EMAIL}</span>
                   </div>
                 </div>
 
@@ -7355,7 +7585,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>Firebase Secure Password Update</span>
                     </div>
                     <p>
-                      Enter your current password to re-authenticate, followed by your new password (minimum 6 characters). The password will be immediately updated in Firebase Authentication.
+                      Enter your current D1 password to verify your identity, then choose a new password between 12 and 128 characters. Your D1 password will be updated and all active admin sessions will be revoked.
                     </p>
                   </div>
 
@@ -7386,14 +7616,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {/* New Password */}
                   <div>
                     <label className="block text-xs font-bold text-zinc-700 uppercase tracking-wider mb-1.5">
-                      New Password (নতুন পাসওয়ার্ড - অন্তত ৬ ক্যারেক্টার)
+                      New Password (নতুন পাসওয়ার্ড - অন্তত ১২ ক্যারেক্টার)
                     </label>
                     <div className="relative">
                       <input
                         type={showNewPass ? 'text' : 'password'}
                         value={newPasswordInput}
                         onChange={(e) => setNewPasswordInput(e.target.value)}
-                        placeholder="Enter new password (min. 6 characters)"
+                        placeholder="Enter new password (12–128 characters)"
                         required
                         className="w-full bg-zinc-50 text-zinc-900 text-xs sm:text-sm pl-4 pr-11 py-3 rounded-xl border border-zinc-300 focus:outline-none focus:border-zinc-900 transition-colors"
                       />
@@ -7431,84 +7661,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* Step 2: Gmail Verification Code */}
-                  {!otpSent ? (
-                    <div className="pt-2 space-y-2">
-                      <button
-                        type="button"
-                        onClick={handleSendOtp}
-                        disabled={isSendingOtp}
-                        className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs sm:text-sm transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        {isSendingOtp ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                            <span>Sending Security Code to Gmail...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Mail className="w-4 h-4" />
-                            <span>Send Verification Code to Gmail (জি-মেইলে কোড পাঠান)</span>
-                          </>
-                        )}
-                      </button>
-                      <p className="text-[11px] text-zinc-500">
-                        A 6-digit verification code will be dispatched to <strong>{AUTHORIZED_ADMIN_EMAIL}</strong> to authorize this password change.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/80 border border-amber-200/90 space-y-3.5 animate-in fade-in">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                        <label className="block text-xs font-bold text-amber-950 uppercase tracking-wider">
-                          Enter 6-Digit Verification Code (৬ ডিজিটের সিকিউরিটি কোড)
-                        </label>
-                        <span className="text-[11px] font-bold text-amber-800">
-                          Expires in {Math.floor(otpTimerSeconds / 60)}:{(otpTimerSeconds % 60).toString().padStart(2, '0')}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={enteredOtp}
-                          onChange={(e) => setEnteredOtp(e.target.value.replace(/[^0-9]/g, ''))}
-                          placeholder="123456"
-                          required
-                          className="w-44 bg-white text-zinc-950 font-black text-center text-lg tracking-[0.25em] px-4 py-2.5 rounded-xl border border-amber-300 focus:outline-none focus:border-amber-600 shadow-inner"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleSendOtp}
-                          disabled={isSendingOtp || otpTimerSeconds > 240}
-                          className="text-xs font-bold text-amber-800 hover:text-amber-950 underline disabled:opacity-50 cursor-pointer"
-                        >
-                          Resend Code
-                        </button>
-                      </div>
-
-                      <div className="pt-1">
-                        <button
-                          type="submit"
-                          disabled={changePassLoading || enteredOtp.length < 6}
-                          className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
-                        >
-                          {changePassLoading ? (
-                            <>
-                              <RefreshCw className="w-4 h-4 animate-spin" />
-                              <span>Verifying Code & Updating Password...</span>
-                            </>
-                          ) : (
-                            <>
-                              <ShieldCheck className="w-4 h-4" />
-                              <span>Verify Code & Confirm Password Change (পাসওয়ার্ড পরিবর্তন করুন)</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
+                  <div className="pt-2">
+                    <button
+                      type="submit"
+                      disabled={changePassLoading}
+                      className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      {changePassLoading ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Updating Password...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>Change Password</span>
+                        </>
+                      )}
+                    </button>
+                    <p className="mt-2 text-[11px] text-zinc-500">
+                      Your current D1 password will be verified securely. All active admin sessions will be revoked after a successful change, and you will need to log in again.
+                    </p>
+                  </div>
                   {/* Status Notifications */}
                   {changePassStatus && (
                     <div
@@ -9612,7 +9786,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* ====================================================
             6. TAB: ABOUT US PAGE MANAGEMENT
         ==================================================== */}
-        {currentTab === 'about' && (
+        {currentTab === 'about' && canAccessAdminTab('about') && (
           <div className="max-w-5xl space-y-6 animate-fade-in pb-12">
             <AboutPageEditor
               adminPassword={password}
@@ -9620,7 +9794,591 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             />
           </div>
         )}
+
+        {/* ====================================================
+            7. TAB: EMPLOYEE ACCOUNT & PERMISSION MANAGEMENT (Main Admin ONLY)
+        ==================================================== */}
+        {currentTab === 'employees' && adminRole === 'main_admin' && (
+          <div className="max-w-6xl space-y-6 animate-fade-in pb-12">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-2xl font-black text-zinc-900 dark:text-white">Employee Management</h2>
+                <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
+                  Create employee accounts, assign granular permissions, edit details, and manage active sessions
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadEmployeeManagement()}
+                disabled={employeeLoading}
+                className="px-4 py-2 rounded-xl bg-zinc-900 text-white text-sm font-bold hover:bg-zinc-800 disabled:opacity-50 cursor-pointer flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${employeeLoading ? 'animate-spin' : ''}`} />
+                <span>{employeeLoading ? 'Loading...' : 'Refresh'}</span>
+              </button>
+            </div>
+
+            {/* Create New Employee Account Form */}
+            <form onSubmit={createEmployeeAccount} className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-bold text-white">Create New Employee Account</h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Employees can only access sections explicitly granted below. Main Admin privileges are strictly reserved for the owner account.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={employeeFullName}
+                    onChange={(e) => setEmployeeFullName(e.target.value)}
+                    placeholder="e.g. Tanvir Ahmed"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">Login Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={employeeEmail}
+                    onChange={(e) => setEmployeeEmail(e.target.value)}
+                    placeholder="employee@maxorabd.com"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">Password (min 12 chars) *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={12}
+                    maxLength={128}
+                    value={employeePassword}
+                    onChange={(e) => setEmployeePassword(e.target.value)}
+                    placeholder="Minimum 12 characters"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">Phone</label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={employeePhone}
+                    onChange={(e) => setEmployeePhone(e.target.value)}
+                    placeholder="017XXXXXXXX"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-zinc-300 mb-1">Designation</label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={employeeDesignation}
+                    onChange={(e) => setEmployeeDesignation(e.target.value)}
+                    placeholder="e.g. Order Manager, Inventory Executive"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                    Initial Access Permissions ({employeeSelectedPermissions.length} selected)
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEmployeeSelectedPermissions(EMPLOYEE_PERMISSION_OPTIONS.map(([key]) => key))}
+                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-zinc-600">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setEmployeeSelectedPermissions([])}
+                      className="text-xs font-bold text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {EMPLOYEE_PERMISSION_OPTIONS.map(([permission, label]) => (
+                    <label
+                      key={permission}
+                      className="flex items-center gap-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 hover:border-zinc-700 p-2.5 text-xs sm:text-sm text-zinc-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={employeeSelectedPermissions.includes(permission)}
+                        onChange={(e) => {
+                          setEmployeeSelectedPermissions((prev) =>
+                            e.target.checked
+                              ? Array.from(new Set([...prev, permission]))
+                              : prev.filter((item) => item !== permission)
+                          );
+                        }}
+                        className="rounded border-zinc-600 accent-emerald-500"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={employeeSaving}
+                  className="rounded-xl bg-emerald-500 hover:bg-emerald-400 px-5 py-2.5 text-sm font-black text-zinc-950 disabled:opacity-50 cursor-pointer"
+                >
+                  {employeeSaving ? 'Creating...' : 'Create Employee Account'}
+                </button>
+              </div>
+            </form>
+
+            {/* Employee Accounts List */}
+            <section className="space-y-4">
+              <h3 className="text-lg font-bold text-zinc-900 dark:text-white">
+                Employee Accounts ({employeeAccounts.length})
+              </h3>
+              {employeeLoading && <p className="text-sm text-zinc-500">Loading employee data...</p>}
+              {!employeeLoading && employeeAccounts.length === 0 && (
+                <p className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6 text-sm text-zinc-400">
+                  No employee accounts have been created yet. Use the form above to add your first team member.
+                </p>
+              )}
+
+              {employeeAccounts.map((employee) => {
+                const isBusy = employeeActionBusyId === employee.id;
+                const isEditing = editingEmployeeId === employee.id;
+                const isResettingPassword = resetPasswordEmployeeId === employee.id;
+                const isConfirmingRevoke = confirmRevokeEmployeeId === employee.id;
+
+                return (
+                  <article key={employee.id} className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-4 shadow-sm">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-black text-base text-white">
+                            {employee.full_name || employee.email}
+                          </p>
+                          {employee.designation && (
+                            <span className="rounded-md bg-zinc-800 border border-zinc-700 px-2 py-0.5 text-[11px] font-bold text-zinc-300">
+                              {employee.designation}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-zinc-300">
+                          {employee.email}
+                          {employee.phone ? ` · ${employee.phone}` : ''}
+                        </p>
+                        <p className="text-[11px] text-zinc-500">
+                          Role: Employee Admin · Active Sessions: <span className="text-zinc-300 font-bold">{Number(employee.active_sessions || 0)}</span>
+                          {employee.created_at ? ` · Created: ${new Date(employee.created_at).toLocaleDateString()}` : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-black ${
+                          employee.is_active
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            : 'bg-red-500/15 text-red-400 border border-red-500/30'
+                        }`}
+                      >
+                        {employee.is_active ? 'Active' : 'Disabled'}
+                      </span>
+                    </div>
+
+                    {/* Inline Edit Profile Form */}
+                    {isEditing && (
+                      <div className="rounded-xl border border-sky-500/30 bg-zinc-950/90 p-4 space-y-3">
+                        <p className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                          Edit Employee Information
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-zinc-400 mb-1">Full Name</label>
+                            <input
+                              type="text"
+                              maxLength={120}
+                              value={editEmployeeForm.full_name}
+                              onChange={(e) => setEditEmployeeForm((prev) => ({ ...prev, full_name: e.target.value }))}
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-zinc-400 mb-1">Email *</label>
+                            <input
+                              type="email"
+                              required
+                              value={editEmployeeForm.email}
+                              onChange={(e) => setEditEmployeeForm((prev) => ({ ...prev, email: e.target.value }))}
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-zinc-400 mb-1">Phone</label>
+                            <input
+                              type="text"
+                              maxLength={40}
+                              value={editEmployeeForm.phone}
+                              onChange={(e) => setEditEmployeeForm((prev) => ({ ...prev, phone: e.target.value }))}
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-zinc-400 mb-1">Designation</label>
+                            <input
+                              type="text"
+                              maxLength={100}
+                              value={editEmployeeForm.designation}
+                              onChange={(e) => setEditEmployeeForm((prev) => ({ ...prev, designation: e.target.value }))}
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-white"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void saveEmployeeProfile(employee)}
+                            className="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? 'Saving...' : 'Save Info'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingEmployeeId(null)}
+                            className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-4 py-2 text-xs font-bold text-zinc-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Password Reset Form */}
+                    {isResettingPassword && (
+                      <div className="rounded-xl border border-amber-500/30 bg-zinc-950/90 p-4 space-y-3">
+                        <p className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                          Reset Password (Automatically Revokes Active Sessions)
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="password"
+                            minLength={12}
+                            maxLength={128}
+                            value={resetPasswordInput}
+                            onChange={(e) => setResetPasswordInput(e.target.value)}
+                            placeholder="Enter new password (12–128 characters)"
+                            className="flex-1 rounded-lg bg-zinc-900 border border-zinc-700 px-3 py-2 text-sm text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void submitResetEmployeePassword(employee)}
+                            className="rounded-lg bg-amber-600 hover:bg-amber-500 px-4 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? 'Updating...' : 'Update Password'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPasswordEmployeeId(null);
+                              setResetPasswordInput('');
+                            }}
+                            className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-4 py-2 text-xs font-bold text-zinc-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Session Revocation Confirm */}
+                    {isConfirmingRevoke && (
+                      <div className="rounded-xl border border-red-500/30 bg-red-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-xs font-bold text-red-200">
+                          Revoke all active login sessions for <span className="text-white">{employee.email}</span>? They will be signed out immediately.
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void confirmRevokeEmployeeSessions(employee)}
+                            className="rounded-lg bg-red-600 hover:bg-red-500 px-3.5 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isBusy ? 'Revoking...' : 'Confirm Revoke'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeEmployeeId(null)}
+                            className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3.5 py-2 text-xs font-bold text-zinc-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Granular Access Permissions */}
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-zinc-300 mb-2.5">
+                        Access Permissions ({(employee.permissions || []).length} assigned)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {EMPLOYEE_PERMISSION_OPTIONS.map(([permission, label]) => (
+                          <label
+                            key={permission}
+                            className="flex items-center gap-2 rounded-xl bg-zinc-950/80 border border-zinc-800/80 p-2.5 text-xs sm:text-sm text-zinc-200 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={(employee.permissions || []).includes(permission)}
+                              onChange={(e) => {
+                                const current = employee.permissions || [];
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...current, permission]))
+                                  : current.filter((item: string) => item !== permission);
+                                setEmployeeAccounts((previous) =>
+                                  previous.map((item) =>
+                                    item.id === employee.id ? { ...item, permissions: next } : item
+                                  )
+                                );
+                              }}
+                              className="rounded border-zinc-600 accent-emerald-500"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void saveEmployeePermissions(employee)}
+                        className="mt-3 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 py-2 text-xs sm:text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {isBusy ? 'Saving...' : 'Save Permissions'}
+                      </button>
+                    </div>
+
+                    {/* Account Lifecycle Actions */}
+                    <div className="flex flex-wrap gap-2 border-t border-zinc-800 pt-4">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          isEditing ? setEditingEmployeeId(null) : startEditingEmployee(employee)
+                        }
+                        className="rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Edit Info
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void updateEmployeeAccount(
+                            employee,
+                            { is_active: !employee.is_active },
+                            employee.is_active
+                              ? `Account disabled & sessions revoked for ${employee.email}`
+                              : `Account enabled for ${employee.email}`
+                          )
+                        }
+                        className={`rounded-xl px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
+                          employee.is_active
+                            ? 'bg-rose-700 hover:bg-rose-600'
+                            : 'bg-emerald-600 hover:bg-emerald-500'
+                        }`}
+                      >
+                        {employee.is_active ? 'Disable Account' : 'Enable Account'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditingEmployeeId(null);
+                          setConfirmRevokeEmployeeId(null);
+                          setResetPasswordInput('');
+                          setResetPasswordEmployeeId(isResettingPassword ? null : employee.id);
+                        }}
+                        className="rounded-xl bg-amber-600 hover:bg-amber-500 px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Reset Password
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditingEmployeeId(null);
+                          setResetPasswordEmployeeId(null);
+                          setConfirmRevokeEmployeeId(isConfirmingRevoke ? null : employee.id);
+                        }}
+                        className="rounded-xl bg-red-800 hover:bg-red-700 px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Revoke Sessions
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+
+            {/* Security Audit Logs */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5 space-y-3 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-bold text-white">Security Audit Logs</h3>
+                <span className="text-xs font-bold text-zinc-400">Latest {employeeAuditLogs.length} events</span>
+              </div>
+              {employeeAuditLogs.length === 0 && (
+                <p className="text-sm text-zinc-400">No audit logs recorded yet.</p>
+              )}
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {employeeAuditLogs.map((log) => (
+                  <div key={log.id} className="rounded-xl bg-zinc-950/80 border border-zinc-800/80 p-3 text-xs sm:text-sm">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span className="font-bold text-emerald-400">{log.action}</span>
+                      <span className="text-zinc-500">
+                        {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                      </span>
+                    </div>
+                    <p className="text-zinc-300 mt-1">
+                      By: {log.actor_email || log.actor_admin_id || 'System'} · Target: {log.target_email || log.target_admin_id || '—'}
+                    </p>
+                    {log.details_json && (
+                      <p className="text-zinc-500 mt-1 text-xs break-all font-mono">{log.details_json}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* Fallback notice if an Employee currently has 0 permissions assigned */}
+        {adminRole === 'employee_admin' && !canAccessAdminTab(currentTab) && (
+          <div className="max-w-xl mx-auto my-12 rounded-2xl border border-zinc-800 bg-zinc-900 p-8 text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <h2 className="text-lg font-black text-white">No Section Access Assigned Yet</h2>
+            <p className="text-sm text-zinc-400">
+              Your employee account ({username}) is active, but no module permissions are currently granted. Please contact the Main Admin to assign permissions.
+            </p>
+          </div>
+        )}
       </main>
+
+      {/* ====================================================
+          SELF-SERVICE CHANGE PASSWORD MODAL (Main Admin & Employees)
+      ==================================================== */}
+      {isChangePasswordModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Change Password</h3>
+                  <p className="text-xs text-zinc-400">{username}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsChangePasswordModalOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                aria-label="Close change password modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  maxLength={128}
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1">New Password (12–128 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-zinc-300 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              {changePassStatus && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs font-bold ${
+                    changePassStatus.type === 'error'
+                      ? 'bg-red-500/15 text-red-300 border border-red-500/30'
+                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  }`}
+                >
+                  {changePassStatus.message}
+                </div>
+              )}
+
+              <p className="text-[11px] text-zinc-400">
+                Changing your password immediately revokes all active sessions and requires signing in again.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsChangePasswordModalOpen(false)}
+                  className="rounded-xl bg-zinc-800 hover:bg-zinc-700 px-4 py-2 text-xs font-bold text-zinc-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={changePassLoading}
+                  className="rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 text-xs font-black text-zinc-950 disabled:opacity-50 cursor-pointer"
+                >
+                  {changePassLoading ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* ====================================================
           EXCEL PRODUCT IMPORT MODAL
@@ -10747,7 +11505,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       }`}>
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold flex items-center gap-1">
-                            <span>⭐ Best Seller</span>
+                            <span>★ Best Seller</span>
                           </span>
                           <input
                             type="checkbox"

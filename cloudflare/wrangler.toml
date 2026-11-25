@@ -1,0 +1,30 @@
+name = "maxora-shop-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-11"
+workers_dev = false
+
+# ==============================================================================
+# PRODUCTION DEPLOYMENT CONFIGURATION (DO NOT CUTOVER WITHOUT D1/R2 IDs)
+# ------------------------------------------------------------------------------
+# Replace REPLACE_WITH_PRODUCTION_D1_DATABASE_ID with your real D1 database_id
+# from `wrangler d1 list` before deploying to production.
+# Set required secrets via `wrangler secret put <NAME>`:
+#   - ADMIN_BOOTSTRAP_SECRET   (one-time main admin bootstrap)
+#   - UDDOKTAPAY_API_KEY       (optional, if online payment is enabled)
+# ==============================================================================
+
+[[d1_databases]]
+binding = "DB"
+database_name = "maxora-shop-db"
+database_id = "REPLACE_WITH_PRODUCTION_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "maxora-shop-media"
+
+[vars]
+APP_ENV = "production"
+PUBLIC_BASE_URL = "https://maxorabd.com"
+ADMIN_EMAIL = "maxorashop.admin@gmail.com"
+ADMIN_BACKUP_EMAIL = "moonlofiofficial@gmail.com"

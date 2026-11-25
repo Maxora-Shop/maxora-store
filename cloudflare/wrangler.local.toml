@@ -1,0 +1,21 @@
+name = "maxora-shop-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-11"
+workers_dev = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "maxora-shop-db"
+database_id = "local-maxora-shop-db"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "maxora-shop-media-local"
+
+[vars]
+APP_ENV = "local"
+PUBLIC_BASE_URL = "http://127.0.0.1:3000"
+ADMIN_EMAIL = "maxorashop.admin@gmail.com"
+ADMIN_BACKUP_EMAIL = "moonlofiofficial@gmail.com"
+ADMIN_BOOTSTRAP_SECRET = "local-dev-bootstrap-secret-change-in-prod"

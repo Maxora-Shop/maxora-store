@@ -1,0 +1,4 @@
+# Vercel deployment ignore for Maxora Admin project
+.backups/
+**/.backups/**
+*.bak

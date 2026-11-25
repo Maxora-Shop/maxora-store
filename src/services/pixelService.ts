@@ -18,6 +18,8 @@ class PixelService {
     tiktok: false,
   };
 
+  private googleAdsConversionSendTo: string | null = null;
+
   /**
    * Initialize Tracking Pixels based on Store Settings
    */
@@ -34,11 +36,23 @@ class PixelService {
     }
 
     // 2. Initialize Google Tag / Google Ads / GA4
-    if (settings.google_tag_id && settings.google_tag_id.trim() !== '') {
-      const tagId = settings.google_tag_id.trim();
+    const googleAdsId = String((settings as any).google_ads_conversion_id || '').trim();
+    const googleAdsLabel = String((settings as any).google_ads_conversion_label || '').trim();
+    if (googleAdsId && googleAdsLabel) {
+      this.googleAdsConversionSendTo = `${googleAdsId}/${googleAdsLabel}`;
+    }
+
+    const primaryGoogleTag = (settings.google_tag_id && settings.google_tag_id.trim() !== '')
+      ? settings.google_tag_id.trim()
+      : googleAdsId;
+
+    if (primaryGoogleTag) {
       if (!this.initializedPixels.google) {
-        this.loadGoogleTag(tagId);
+        this.loadGoogleTag(primaryGoogleTag);
         this.initializedPixels.google = true;
+      }
+      if (googleAdsId && googleAdsId !== primaryGoogleTag && window.gtag) {
+        window.gtag('config', googleAdsId);
       }
     }
 
@@ -343,6 +357,14 @@ class PixelService {
           quantity: i.quantity,
         })),
       });
+      if (this.googleAdsConversionSendTo) {
+        window.gtag('event', 'conversion', {
+          send_to: this.googleAdsConversionSendTo,
+          value: order.total,
+          currency: 'BDT',
+          transaction_id: order.order_number || order.id,
+        });
+      }
     }
 
     // 3. TikTok Pixel

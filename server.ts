@@ -1140,46 +1140,227 @@ async function backgroundSyncProducts(force = false) {
 }
 
 // GET /api/products (Public customer endpoint - Live Sub-millisecond < 1ms real-time response)
-app.get('/api/products', (req, res) => {
-  // Fire background sync asynchronously without blocking client response
-  // High-performance micro-caching for customer storefront with instant stale-while-revalidate
+let d1PublicProductsCache: any[] | null = null;
+let d1PublicProductsCacheAt = 0;
+let d1PublicProductsPromise: Promise<any[]> | null = null;
+let d1WorkerBackoffUntil = 0;
+
+function getConfiguredD1WorkerBaseUrl(): string {
+  const configuredWorkerUrl = String(process.env.CLOUDFLARE_WORKER_URL || '').trim();
+  if (configuredWorkerUrl) {
+    return configuredWorkerUrl.replace(/\/+$/, '');
+  }
+  if (
+    process.env.MAXORA_D1_LOCAL_PROXY === 'true' &&
+    process.env.NODE_ENV !== 'production'
+  ) {
+    return 'http://127.0.0.1:8787';
+  }
+  return '';
+}
+
+async function getD1PublicProducts(workerBaseUrl: string): Promise<any[]> {
+  if (!workerBaseUrl) {
+    throw new Error('D1 Worker URL is not configured');
+  }
+
+  if (
+    d1PublicProductsCache &&
+    Date.now() - d1PublicProductsCacheAt < 10000
+  ) {
+    return d1PublicProductsCache;
+  }
+
+  if (d1PublicProductsPromise) {
+    return d1PublicProductsPromise;
+  }
+
+  d1PublicProductsPromise = (async () => {
+    const collected: any[] = [];
+    let offset = 0;
+
+    for (let page = 0; page < 200; page++) {
+      const endpoint = new URL('/api/products', workerBaseUrl);
+      endpoint.searchParams.set('limit', '50');
+      endpoint.searchParams.set('offset', String(offset));
+
+      const response = await fetch(endpoint.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(3000)
+      });
+
+      if (!response.ok) {
+        throw new Error(`D1 Worker returned HTTP ${response.status}`);
+      }
+
+      const payload: any = await response.json();
+
+      if (
+        payload?.success !== true ||
+        !Array.isArray(payload.products) ||
+        !payload.pagination
+      ) {
+        throw new Error('D1 Worker returned an invalid products response');
+      }
+
+      collected.push(...payload.products);
+
+      if (payload.pagination.hasMore !== true) {
+        d1PublicProductsCache = collected;
+        d1PublicProductsCacheAt = Date.now();
+        return collected;
+      }
+
+      const nextOffset = Number(payload.pagination.nextOffset);
+
+      if (!Number.isInteger(nextOffset) || nextOffset <= offset || nextOffset > 10000) {
+        throw new Error('D1 Worker returned an invalid pagination offset');
+      }
+
+      offset = nextOffset;
+    }
+
+    throw new Error('D1 product pagination exceeded the safety limit');
+  })().finally(() => {
+    d1PublicProductsPromise = null;
+  });
+
+  return d1PublicProductsPromise;
+}
+
+// GET /api/products (Public customer endpoint - D1 first)
+app.get('/api/products', async (req, res) => {
   const returnAll = req.query.all === 'true' || req.query.admin === 'true';
-  const isAdminReq = returnAll || Boolean(req.headers['x-admin-token'] || req.headers['authorization']);
+  const isAdminReq = returnAll || Boolean(
+    req.headers['x-admin-token'] || req.headers['authorization']
+  );
 
   if (isAdminReq) {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
   } else {
-    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'public, max-age=10, stale-while-revalidate=30');
   }
 
-  const search = (req.query.search as string || '').toLowerCase().trim();
-  const category = (req.query.category as string || '').trim();
+  const search = String(req.query.search || '').toLowerCase().trim();
+  const category = String(req.query.category || '').toLowerCase().trim();
 
-  let products: any[];
+  const requestedLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+  const requestedOffset = Number.parseInt(String(req.query.offset || '0'), 10);
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.min(100, Math.max(1, requestedLimit))
+    : 50;
+  const offset = Number.isFinite(requestedOffset)
+    ? Math.max(0, requestedOffset)
+    : 0;
 
-  if (category) {
-    // Sub-millisecond O(1) Category Index Lookup
-    products = productIndexer.getByCategory(category);
-  } else if (returnAll) {
-    products = productIndexer.getAll();
-  } else {
-    products = productIndexer.getAllActive();
+  // Keep the existing Admin product source and behavior unchanged.
+  if (isAdminReq) {
+    let adminProducts: any[];
+
+    if (category) {
+      adminProducts = productIndexer.getByCategory(category);
+    } else if (returnAll) {
+      adminProducts = productIndexer.getAll();
+    } else {
+      adminProducts = productIndexer.getAllActive();
+    }
+
+    if (search) {
+      adminProducts = adminProducts.filter(p =>
+        String(p.name || '').toLowerCase().includes(search) ||
+        String(p.description || '').toLowerCase().includes(search) ||
+        String(p.sku || '').toLowerCase().includes(search)
+      );
+    }
+
+    return res.json({
+      success: true,
+      count: adminProducts.length,
+      products: adminProducts
+    });
   }
+
+  const workerBaseUrl = getConfiguredD1WorkerBaseUrl();
+  if (workerBaseUrl && Date.now() >= d1WorkerBackoffUntil) {
+    try {
+      // D1 is the primary source for the public customer catalog when Worker URL is configured.
+      let products = await getD1PublicProducts(workerBaseUrl);
+
+      if (category) {
+        products = products.filter((p: any) => {
+          const values = [
+            p.category, p.category_id, p.category_slug,
+            p.sub_category, p.subcategory_id, p.subcategory_slug,
+            p.child_category, p.child_category_id, p.child_category_slug,
+            p.product_type, p.product_type_id, p.product_type_slug,
+            p.brand, p.brand_id, p.brand_slug
+          ];
+
+          return values.some(value =>
+            String(value ?? '').toLowerCase().trim() === category
+          );
+        });
+      }
+
+      if (search) {
+        products = products.filter((p: any) =>
+          String(p.name || '').toLowerCase().includes(search) ||
+          String(p.description || '').toLowerCase().includes(search) ||
+          String(p.sku || '').toLowerCase().includes(search)
+        );
+      }
+
+      const total = products.length;
+
+      return res.json({
+        success: true,
+        source: 'd1',
+        count: total,
+        products: products.slice(offset, offset + limit),
+        pagination: {
+          limit,
+          offset,
+          hasMore: offset + limit < total,
+          nextOffset: offset + limit < total ? offset + limit : null
+        }
+      });
+    } catch (error: any) {
+      d1WorkerBackoffUntil = Date.now() + 30000;
+      const reason = error?.cause?.code || error?.message || 'Worker unreachable';
+      console.warn(`[D1 Product Sync] Worker unavailable (${reason}); serving local catalog fallback.`);
+    }
+  }
+
+  // Serve directly from local catalog indexer when no external D1 Worker is running or reachable.
+  let fallbackProducts = category
+    ? productIndexer.getByCategory(category)
+    : productIndexer.getAllActive();
 
   if (search) {
-    products = products.filter(p =>
-      (p.name && p.name.toLowerCase().includes(search)) ||
-      (p.description && p.description.toLowerCase().includes(search)) ||
-      (p.sku && p.sku.toLowerCase().includes(search))
+    fallbackProducts = fallbackProducts.filter(p =>
+      String(p.name || '').toLowerCase().includes(search) ||
+      String(p.description || '').toLowerCase().includes(search) ||
+      String(p.sku || '').toLowerCase().includes(search)
     );
   }
 
+  const total = fallbackProducts.length;
+
   return res.json({
     success: true,
-    count: products.length,
-    products
+    source: workerBaseUrl ? 'legacy-fallback' : 'local',
+    count: total,
+    products: fallbackProducts.slice(offset, offset + limit),
+    pagination: {
+      limit,
+      offset,
+      hasMore: offset + limit < total,
+      nextOffset: offset + limit < total ? offset + limit : null
+    }
   });
 });
 
@@ -1706,6 +1887,34 @@ const handleAiChatRequest = async (req: express.Request, res: express.Response) 
 app.post('/api/ai/chat', handleAiChatRequest);
 app.post('/api/ai-chat', handleAiChatRequest);
 
+
+// LOCAL-ONLY D1 ORDER PROXY
+if (
+  process.env.MAXORA_D1_LOCAL_PROXY === 'true' &&
+  process.env.NODE_ENV !== 'production'
+) {
+  app.post('/api/orders', async (req, res) => {
+    try {
+      const workerResponse = await fetch('http://127.0.0.1:8787/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body || {}),
+      });
+
+      const responseText = await workerResponse.text();
+      const contentType = workerResponse.headers.get('content-type');
+
+      if (contentType) res.setHeader('Content-Type', contentType);
+      return res.status(workerResponse.status).send(responseText);
+    } catch (error: any) {
+      console.error('[LOCAL_D1_ORDER_PROXY_FAILED]', error?.message || error);
+      return res.status(502).json({
+        success: false,
+        error: 'Local D1 Worker unavailable. Order was not confirmed.',
+      });
+    }
+  });
+}
 // POST /api/orders
 app.post('/api/orders', async (req, res) => {
   const body = req.body || {};

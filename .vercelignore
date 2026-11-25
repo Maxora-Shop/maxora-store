@@ -10,3 +10,9 @@ api/admin/
 api/admin/**
 api/ai/
 api/ai/**
+
+# Backups
+.backups/
+**/.backups/**
+*.bak
+

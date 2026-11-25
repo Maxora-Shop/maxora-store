@@ -484,200 +484,90 @@ export function handleStoreFirestoreError(context: string, err: any) {
   }
 }
 
-// Firestore Realtime Listeners
+// Firestore realtime listeners disabled: Cloudflare D1 catalog version polling is authoritative.
 let isListening = false;
 export function initRealtimeFirestoreListeners() {
   if (typeof window === 'undefined') return;
-
-  // Ensure background reconnect handlers are registered
   registerNetworkSyncListeners();
-
-  // If quota cooldown is currently active, avoid spinning up listeners
-  if (isClientQuotaCooldownActive()) {
-    return;
-  }
-
-  if (isListening) return;
   isListening = true;
-
-  try {
-    // 1. Listen for product changes: Cloud Firestore is authoritative single source of truth
-    const unsubProducts = onSnapshot(collection(db, 'products'), (snapshot) => {
-      const deletedProductIds = getDeletedProductIds();
-      if (snapshot.empty) {
-        setLocal(PRODUCTS_KEY, []);
-        try { localStorage.removeItem(PRODUCTS_CACHE_UNAVAILABLE_KEY); } catch {}
-        notifyProductsChanged();
-        return;
-      }
-      const prodMap = new Map<string, Product>();
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data() as Product;
-        const pId = String(d.id || docSnap.id);
-        const pSku = String(d.sku || '');
-        const pSlug = String(d.slug || '');
-        const pName = String(d.name || '').trim();
-        if (!pName) return;
-        const pIdLower = pId.toLowerCase();
-        const pSkuLower = pSku.toLowerCase();
-        const pSlugLower = pSlug.toLowerCase();
-        if (deletedProductIds.has(pIdLower) || (pSkuLower && deletedProductIds.has(pSkuLower)) || (pSlugLower && deletedProductIds.has(pSlugLower))) return;
-        prodMap.set(pId, { ...d, id: pId });
-      });
-
-      // Firestore is authoritative after a successful snapshot. Do not merge local-only
-      // products back in: deleted/outdated cached products would reappear on the storefront.
-      const prods = Array.from(prodMap.values());
-      prods.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-      setLocal(PRODUCTS_KEY, prods);
-      try { localStorage.removeItem(PRODUCTS_CACHE_UNAVAILABLE_KEY); } catch {}
-      notifyProductsChanged();
-    }, (err) => {
-      if (isQuotaExceededError(err) && typeof window !== 'undefined') {
-        // Fallback to local server REST API immediately so products are never wiped out
-        try {
-          localStorage.removeItem(PRODUCTS_CACHE_UNAVAILABLE_KEY);
-        } catch {}
-        fetch('/api/products?all=true')
-          .then((res) => res.json())
-          .then((data) => {
-            if (data?.success && Array.isArray(data.products) && data.products.length > 0) {
-              setLocal(PRODUCTS_KEY, data.products);
-              notifyProductsChanged();
-            }
-          })
-          .catch(() => {});
-      }
-      handleStoreFirestoreError('Products snapshot', err);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('maxora_products_fetch_failed', { detail: { error: err?.message || String(err) } }));
-      }
-    });
-    activeFirestoreUnsubscribers.push(unsubProducts);
-
-    // 2. Listen for settings changes: Cloud Firestore is authoritative single source of truth
-    const unsubSettings = onSnapshot(doc(db, 'settings', 'store_settings'), (docSnap) => {
-      if (docSnap.exists()) {
-        const settings = docSnap.data() as StoreSettings;
-        if (settings.free_delivery_enabled !== undefined) {
-          settings.free_delivery_enabled = Boolean(settings.free_delivery_enabled);
-        }
-        if (settings.live_sales_popup_enabled !== undefined) {
-          settings.live_sales_popup_enabled = Boolean(settings.live_sales_popup_enabled);
-        }
-        setLocal(SETTINGS_KEY, settings);
-        notifySettingsChanged(settings);
-
-        // Immediately filter out any deleted products on customer client
-        if (Array.isArray(settings.deleted_product_ids) && settings.deleted_product_ids.length > 0) {
-          const delSet = new Set(settings.deleted_product_ids.map((s) => String(s).toLowerCase().trim()));
-          const currentProds = getLocal<Product[]>(PRODUCTS_KEY, []);
-          const cleanProds = currentProds.filter((p) => {
-            const id = String(p.id || '').toLowerCase().trim();
-            const sku = String(p.sku || '').toLowerCase().trim();
-            const slug = String(p.slug || '').toLowerCase().trim();
-            return !delSet.has(id) && (!sku || !delSet.has(sku)) && (!slug || !delSet.has(slug));
-          });
-          if (cleanProds.length !== currentProds.length) {
-            setLocal(PRODUCTS_KEY, cleanProds);
-            notifyProductsChanged();
-          }
-        }
-      }
-    }, (err) => handleStoreFirestoreError('Settings snapshot', err));
-    activeFirestoreUnsubscribers.push(unsubSettings);
-
-    // 3. Listen for categories changes in real-time: instant update when admin creates, updates, or deletes a category
-    const unsubCategories = onSnapshot(collection(db, 'categories'), (snapshot) => {
-      if (!snapshot.empty) {
-        const cats: Category[] = [];
-        snapshot.docs.forEach((d) => {
-          const item = d.data() as Category;
-          cats.push({ ...item, id: String(item.id || d.id) });
-        });
-        setLocal(CATEGORIES_KEY, cats);
-        notifyCategoriesChanged();
-      }
-    }, (err) => handleStoreFirestoreError('Categories snapshot', err));
-    activeFirestoreUnsubscribers.push(unsubCategories);
-
-    // 4. Listen for subcategories changes in real-time
-    const unsubSubCategories = onSnapshot(collection(db, 'subcategories'), (snapshot) => {
-      if (!snapshot.empty) {
-        const subs: SubCategory[] = [];
-        snapshot.docs.forEach((d) => {
-          const item = d.data() as SubCategory;
-          subs.push({ ...item, id: String(item.id || d.id) });
-        });
-        setLocal(SUBCATEGORIES_KEY, subs);
-        notifySubCategoriesChanged();
-      }
-    }, (err) => handleStoreFirestoreError('Subcategories snapshot', err));
-    activeFirestoreUnsubscribers.push(unsubSubCategories);
-
-    // Note: Global orders collection onSnapshot removed from customer storefront
-    // for data privacy (preventing public download of customer orders) and Firestore read quota conservation.
-    // Order creation (createOrder) and on-demand customer order tracking (trackOrder) remain fully functional.
-
-    // Note: Secondary taxonomy and reviews collections are loaded on demand
-    // to preserve Firestore free tier read units and guarantee maximum stability.
-  } catch (err) {
-    handleStoreFirestoreError('Realtime listener registration', err);
-  }
 }
 
-// Live Server SSE & Polling Sync Connection:
-// Delivers instant updates to customer storefront the instant admin uploads/edits/deletes a product
-let sseConnection: EventSource | null = null;
+// Live Cloudflare D1 Version Polling Sync:
+// Refreshes storefront products & settings whenever catalog_meta version increments
 let pollTimer: any = null;
 let lastKnownVersions: Record<string, number> = {};
 
-function initServerLiveSync() {
-  if (typeof window === 'undefined') return;
-  if (sseConnection) return;
+let isD1ProductRefreshRunning = false;
+
+async function refreshProductsFromD1() {
+  if (typeof window === 'undefined' || isD1ProductRefreshRunning) return;
+  isD1ProductRefreshRunning = true;
 
   try {
-    if ('EventSource' in window) {
-      sseConnection = new EventSource('/api/live-sync');
-      sseConnection.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'products') {
-            notifyProductsChanged();
-          } else if (data.type === 'categories') {
-            notifyCategoriesChanged();
-            notifySubCategoriesChanged();
-          } else if (data.type === 'settings') {
-            window.dispatchEvent(new CustomEvent('maxora_settings_updated'));
-          }
-        } catch {}
-      };
-      sseConnection.onerror = () => {
-        try {
-          sseConnection?.close();
-        } catch {}
-        sseConnection = null;
-      };
-    }
-  } catch {}
+    const products: Product[] = [];
+    let offset = 0;
 
-  // Lightweight backup polling every 10s to guarantee zero missed updates across devices/tabs
+    for (let page = 0; page < 20; page++) {
+      const res = await fetch(`${API_BASE}/api/products?limit=50&offset=${offset}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' }
+      });
+      if (!res.ok) throw new Error(`D1 products HTTP ${res.status}`);
+
+      const json = await res.json();
+      if (!Array.isArray(json?.products)) throw new Error('Invalid D1 products response');
+
+      products.push(...json.products);
+      if (!json.pagination?.hasMore) break;
+
+      const nextOffset = Number(json.pagination.nextOffset);
+      if (!Number.isFinite(nextOffset) || nextOffset <= offset) {
+        throw new Error('Invalid D1 pagination offset');
+      }
+      offset = nextOffset;
+    }
+
+    setLocal(PRODUCTS_KEY, products);
+    try { localStorage.removeItem(PRODUCTS_CACHE_UNAVAILABLE_KEY); } catch {}
+    notifyProductsChanged();
+
+    // Also refresh public settings from D1 so banner/delivery changes sync automatically
+    try {
+      const settingsRes = await fetch(`${API_BASE}/api/settings`, { cache: 'no-store' });
+      if (settingsRes.ok) {
+        const settingsJson = await settingsRes.json();
+        if (settingsJson?.settings) {
+          const merged = { ...getLocal<StoreSettings>(SETTINGS_KEY, INITIAL_SETTINGS), ...settingsJson.settings };
+          setLocal(SETTINGS_KEY, merged);
+          notifySettingsChanged(merged);
+        }
+      }
+    } catch {}
+  } catch (error) {
+    console.warn('[StoreService] D1 product refresh failed:', error);
+  } finally {
+    isD1ProductRefreshRunning = false;
+  }
+}
+
+function initServerLiveSync() {
+  if (typeof window === 'undefined') return;
+
   if (!pollTimer) {
     pollTimer = setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
       try {
-        const res = await fetch('/api/sync-version', { cache: 'no-store' });
+        const res = await fetch(`${API_BASE}/api/catalog/version`, { cache: 'no-store' });
         if (res.ok) {
           const json = await res.json();
-          if (json.success && json.versions) {
-            const v = json.versions;
-            if (lastKnownVersions.products && v.products && v.products > lastKnownVersions.products) {
-              notifyProductsChanged();
+          const version = Number(json?.version);
+          if (Number.isFinite(version) && version >= 0) {
+            if (lastKnownVersions.products === undefined) {
+              lastKnownVersions.products = version;
+            } else if (version > lastKnownVersions.products) {
+              lastKnownVersions.products = version;
+              void refreshProductsFromD1();
             }
-            if (lastKnownVersions.categories && v.categories && v.categories > lastKnownVersions.categories) {
-              notifyCategoriesChanged();
-              notifySubCategoriesChanged();
-            }
-            lastKnownVersions = v;
           }
         }
       } catch {}
@@ -693,18 +583,12 @@ function registerNetworkSyncListeners() {
 
   window.addEventListener('online', () => {
     initServerLiveSync();
-    if (!isClientQuotaCooldownActive()) {
-      detachFirestoreListeners();
-      initRealtimeFirestoreListeners();
-    }
+    void refreshProductsFromD1();
   });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       initServerLiveSync();
-      if (!isListening && !isClientQuotaCooldownActive()) {
-        initRealtimeFirestoreListeners();
-      }
     }
   });
 }
@@ -741,25 +625,21 @@ const API_BASE = (typeof import.meta !== 'undefined' && (import.meta as any).env
     : '';
 
 function getAuthHeaders(adminPassword?: string): Record<string, string> {
+  void adminPassword;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   const token = typeof window !== 'undefined'
     ? (sessionStorage.getItem('maxora_admin_token') || localStorage.getItem('maxora_admin_token'))
     : null;
-  const pass = adminPassword || (token ? null : '123456');
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
-    headers['x-admin-token'] = token;
-  } else if (pass) {
-    headers['x-admin-password'] = pass;
-    headers['Authorization'] = `Bearer ${pass}`;
   }
   return headers;
 }
 
-async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: number }): Promise<{ success: boolean; data?: T; error?: string }> {
+async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: number }): Promise<{ success: boolean; data?: T; error?: string; code?: string; status?: number }> {
   try {
     const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
     const controller = new AbortController();
@@ -769,6 +649,7 @@ async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: numb
     const { timeoutMs: _, ...fetchOptions } = options || {};
 
     const res = await fetch(fullUrl, {
+      credentials: 'include',
       cache: 'no-store',
       ...fetchOptions,
       headers: {
@@ -781,7 +662,7 @@ async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: numb
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
-      return { success: false, error: errJson?.error || res.statusText };
+      return { success: false, error: errJson?.error || res.statusText, code: errJson?.code, status: res.status };
     }
     const contentType = res.headers.get('content-type');
     if (!contentType || !contentType.includes('application/json')) {
@@ -830,21 +711,8 @@ export async function seedInitialDataIfNeeded() {
   isSeeding = true;
   try {
     // 1. Seed Products if empty
-    const prodSnap = await getDocs(collection(db, 'products'));
-    if (prodSnap.empty) {
-      const batch = writeBatch(db);
-      for (const p of INITIAL_PRODUCTS) {
-        const ref = doc(db, 'products', String(p.id));
-        batch.set(ref, p);
-      }
-      await batch.commit();
-      console.log('Seeded initial products to Firestore');
-      const local = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      if (!local || local.length === 0) {
-        setLocal(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      }
-      notifyProductsChanged();
-    }
+    // Product catalog is managed exclusively by Cloudflare D1.
+    // Do not read from or seed the legacy Firebase products collection.
 
     // 2. Seed Categories if empty
     const catSnap = await getDocs(collection(db, 'categories'));
@@ -954,7 +822,7 @@ export const storeService = {
   getCachedProducts(): Product[] {
     const deletedProductIds = getDeletedProductIds();
     const raw = getLocal<Product[]>(PRODUCTS_KEY, []);
-    const baseline = Array.isArray(raw) && raw.length > 0 ? raw : INITIAL_PRODUCTS;
+    const baseline = Array.isArray(raw) ? raw : [];
     const prodMap = new Map<string, Product>();
     if (Array.isArray(baseline)) {
       baseline.forEach((p) => {
@@ -1009,30 +877,11 @@ export const storeService = {
   async getSettings(): Promise<StoreSettings> {
     let current = getLocal<StoreSettings>(SETTINGS_KEY, INITIAL_SETTINGS);
 
-    // 1. PRIMARY & AUTHORITATIVE: Query Cloud Firestore directly
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const docSnap = await getDoc(doc(db, 'settings', 'store_settings'));
-        if (docSnap.exists()) {
-          const firestoreSettings = docSnap.data() as StoreSettings;
-          if (firestoreSettings.free_delivery_enabled !== undefined) {
-            firestoreSettings.free_delivery_enabled = Boolean(firestoreSettings.free_delivery_enabled);
-          }
-          if (firestoreSettings.live_sales_popup_enabled !== undefined) {
-            firestoreSettings.live_sales_popup_enabled = Boolean(firestoreSettings.live_sales_popup_enabled);
-          }
-          current = { ...current, ...firestoreSettings };
-          setLocal(SETTINGS_KEY, current);
-          return current;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getSettings note', e);
-      }
-    }
-
-    // 2. SECONDARY (only if Firestore read failed): Fall back to server REST API
+    // PRIMARY & AUTHORITATIVE: Query Cloudflare D1 public settings allowlist API
     try {
-      const apiResult = await tryApi<{ success: boolean; settings: StoreSettings }>('/api/settings');
+      const apiResult = await tryApi<{ success: boolean; settings: StoreSettings }>('/api/settings', {
+        timeoutMs: 8000,
+      });
       if (apiResult.success && apiResult.data?.settings) {
         const serverSettings = apiResult.data.settings;
         if (serverSettings.free_delivery_enabled !== undefined) {
@@ -1046,7 +895,7 @@ export const storeService = {
         return current;
       }
     } catch (apiErr) {
-      console.warn('API getSettings fallback error:', apiErr);
+      console.warn('D1 getSettings error:', apiErr);
     }
 
     if (typeof current.favicon_url === 'string' && current.favicon_url.includes('cloudinary.com')) {
@@ -1291,29 +1140,55 @@ export const storeService = {
     // 2. LIVE SERVER REST API & CLOUD FIRESTORE IN PARALLEL:
     // Both sources are fetched simultaneously with no-cache headers.
     // If admin uploaded a product to the backend, /api/products?all=true delivers it in ~1ms!
-    const fetchApiPromise = tryApi<{ success: boolean; products: Product[] }>('/api/products?all=true', { timeoutMs: 2500 })
-      .then((apiRes) => {
-        if (apiRes.success && Array.isArray(apiRes.data?.products) && apiRes.data.products.length > 0) {
-          apiRes.data.products.forEach((item) => registerProduct(item));
+    // D1 is the authoritative product source. Fetch every page.
+    let d1ProductsLoaded = false;
+    const fetchApiPromise = (async () => {
+      const serverProducts: Product[] = [];
+      let offset = 0;
+
+      for (let page = 0; page < 20; page++) {
+        const apiRes = await tryApi<{
+          source?: string;
+          products?: Product[];
+          pagination?: {
+            hasMore?: boolean;
+            nextOffset?: number;
+          };
+        }>(`/api/products?limit=50&offset=${offset}`, { timeoutMs: 5000 });
+
+        if (
+          !apiRes.success ||
+          !Array.isArray(apiRes.data?.products) ||
+          apiRes.data?.source !== 'd1'
+        ) {
+          const receivedSource = String(apiRes.data?.source || 'unknown');
+          throw new Error(apiRes.error || `Expected D1 products but received ${receivedSource}`);
         }
-      })
-      .catch((e) => console.warn('API getProducts notice:', e));
 
-    const fetchFirestorePromise = (!isClientQuotaCooldownActive())
-      ? fetchFirestoreProductsWithTimeout(2000)
-          .then((snapDocs) => {
-            if (snapDocs && snapDocs.length > 0) {
-              snapDocs.forEach((d) => registerProduct(d.data, d.id));
-            }
-          })
-          .catch((e) => handleStoreFirestoreError('Firestore getProducts', e))
-      : Promise.resolve();
+        serverProducts.push(...apiRes.data.products);
 
-    await Promise.allSettled([fetchApiPromise, fetchFirestorePromise]);
+        const pagination = apiRes.data.pagination;
+        if (!pagination?.hasMore) break;
+
+        const nextOffset = Number(pagination.nextOffset);
+        if (!Number.isFinite(nextOffset) || nextOffset <= offset) {
+          throw new Error("D1 product pagination did not advance");
+        }
+
+        offset = nextOffset;
+      }
+
+      // Replace stale cached/Firestore products with the complete D1 result.
+      prodMap.clear();
+      serverProducts.forEach((item) => registerProduct(item));
+      d1ProductsLoaded = true;
+    })().catch((e) => console.warn("D1 getProducts notice:", e));
+
+    await fetchApiPromise;
 
     const prods = Array.from(prodMap.values());
     prods.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-    if (prods.length > 0) {
+    if (d1ProductsLoaded) {
       setLocal(PRODUCTS_KEY, prods);
     }
 
@@ -1545,41 +1420,36 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // 1. Unmark from deleted products registry so newly added product is active
-    unmarkProductDeleted(newProd.id, newProd.sku, newProd.slug);
+    // Persist to authoritative Cloudflare D1 before reporting success.
+    try {
+      const apiResult = await tryApi<{ success?: boolean; product?: Product; id?: string }>('/api/admin/products', {
+        method: 'POST',
+        headers: getAuthHeaders(adminPassword),
+        body: JSON.stringify(newProd),
+        timeoutMs: 15000,
+      });
 
-    // 2. OPTIMISTIC & LOCAL-FIRST: Update local cache & notify immediately with 0ms latency
-    const existingIdx = local.findIndex((p) => String(p.id) === String(newProd.id));
-    if (existingIdx >= 0) {
-      local[existingIdx] = newProd;
-    } else {
-      local.unshift(newProd);
-    }
-    setLocal(PRODUCTS_KEY, local);
-    notifyProductsChanged();
+      if (!apiResult.success || apiResult.data?.success !== true) {
+        throw new Error(apiResult.error || 'D1 product creation was not confirmed by the server.');
+      }
 
-    // 3. Authoritative Backend Server API persistence
-    tryApi<{ success: boolean; product?: Product; id?: string }>('/api/admin/products', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newProd),
-    }).then(() => {
+      unmarkProductDeleted(newProd.id, newProd.sku, newProd.slug);
+
+      const existingIdx = local.findIndex((p) => String(p.id) === String(newProd.id));
+      if (existingIdx >= 0) {
+        local[existingIdx] = newProd;
+      } else {
+        local.unshift(newProd);
+      }
+      setLocal(PRODUCTS_KEY, local);
+      notifyProductsChanged();
+
       tryApi('/api/revalidate', { method: 'POST' }).catch(() => {});
-    }).catch(() => {});
-    tryApi<{ success: boolean; product?: Product }>('/api/products', {
-      method: 'POST',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(newProd),
-    }).catch(() => {});
-
-    // 4. Mirror to Cloud Firestore safely in background without blocking
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'products', String(newProd.id)), cleanForFirestore(newProd), { merge: true }),
-      2500,
-      'addProduct'
-    );
-
-    return { success: true, product: newProd };
+      return { success: true, product: newProd };
+    } catch (error) {
+      console.error('[addProduct] D1 persistence failed:', error);
+      return { success: false, product: newProd };
+    }
   },
 
   async updateProduct(id: string | number, productData: Partial<Product>, adminPassword?: string): Promise<{ success: boolean; product?: Product }> {
@@ -1612,40 +1482,38 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // 1. Unmark from deleted products registry so updated product is active
-    unmarkProductDeleted(updated.id, updated.sku, updated.slug);
+    // Persist to authoritative Cloudflare D1 before reporting success.
+    try {
+      const apiResult = await tryApi<{ success?: boolean; product?: Product }>(
+        `/api/admin/products/${encodeURIComponent(idStr)}`,
+        {
+          method: 'PUT',
+          headers: getAuthHeaders(adminPassword),
+          body: JSON.stringify(updated),
+          timeoutMs: 15000,
+        }
+      );
 
-    // 2. OPTIMISTIC & LOCAL-FIRST: Update local cache & notify immediately with 0ms latency
-    if (index !== -1) {
-      local[index] = updated;
-    } else {
-      local.unshift(updated);
-    }
-    setLocal(PRODUCTS_KEY, local);
-    notifyProductsChanged();
+      if (!apiResult.success || apiResult.data?.success !== true) {
+        throw new Error(apiResult.error || 'D1 product update was not confirmed by the server.');
+      }
 
-    // 3. Authoritative Backend Server API persistence
-    tryApi<{ success: boolean; product?: Product }>(`/api/admin/products/${encodeURIComponent(idStr)}`, {
-      method: 'PUT',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(updated),
-    }).then(() => {
+      unmarkProductDeleted(updated.id, updated.sku, updated.slug);
+
+      if (index !== -1) {
+        local[index] = updated;
+      } else {
+        local.unshift(updated);
+      }
+      setLocal(PRODUCTS_KEY, local);
+      notifyProductsChanged();
+
       tryApi('/api/revalidate', { method: 'POST' }).catch(() => {});
-    }).catch(() => {});
-    tryApi<{ success: boolean; product?: Product }>(`/api/products?id=${encodeURIComponent(idStr)}`, {
-      method: 'PUT',
-      headers: getAuthHeaders(adminPassword),
-      body: JSON.stringify(updated),
-    }).catch(() => {});
-
-    // 4. Mirror to Cloud Firestore safely in background without blocking
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'products', idStr), cleanForFirestore(updated), { merge: true }),
-      2500,
-      'updateProduct'
-    );
-
-    return { success: true, product: updated };
+      return { success: true, product: updated };
+    } catch (error) {
+      console.error('[updateProduct] D1 persistence failed:', error);
+      return { success: false, product: updated };
+    }
   },
 
   async saveProduct(productData: Partial<Product>, adminPassword?: string): Promise<{ success: boolean; product?: Product }> {
@@ -1822,7 +1690,6 @@ export const storeService = {
     const orderItems: OrderItem[] = [];
     const orderId = `ord-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`;
 
-    const stockUpdatePromises: Promise<any>[] = [];
 
     for (const item of orderPayload.items) {
       const prod = products.find((p) => String(p.id) === String(item.product_id));
@@ -1859,22 +1726,7 @@ export const storeService = {
         slug: String(prod?.slug || ''),
       });
 
-      if (prod) {
-        prod.stock = Math.max(0, Number(prod.stock || 0) - qty);
-        prod.sold_count = (Number(prod.sold_count) || 0) + qty;
-        if (db && !isClientQuotaCooldownActive()) {
-          // update stock and sold_count in Firestore
-          stockUpdatePromises.push(
-            setDoc(
-              doc(db, 'products', String(prod.id)),
-              { stock: prod.stock, sold_count: prod.sold_count, updated_at: new Date().toISOString() },
-              { merge: true }
-            ).catch((e) => handleStoreFirestoreError('Stock update', e))
-          );
-        }
-      }
     }
-    setLocal(PRODUCTS_KEY, products);
 
     // Free delivery threshold & enabled check from store settings
     const isFreeDeliveryFeatureEnabled = settings.free_delivery_enabled === true;
@@ -1963,122 +1815,78 @@ export const storeService = {
 
     console.log(`[ORDER_CREATE_START] id=${orderId} order_number=${orderNo} phone=${orderPayload.phone} total=${total}`);
 
-    // Authoritative clean object for Firestore
-    const firestoreOrder = cleanForFirestore({
-      ...newOrder,
-      customer_phone: orderPayload.phone || '',
-      total_amount: total,
-      order_status: 'Pending',
-    });
-    const firestoreCustomer = cleanForFirestore(customerData);
+    // D1 is the only authoritative order, stock and customer persistence layer.
+    let confirmedOrder: Order = newOrder;
+    let confirmedTotal = total;
 
-    let firestorePersisted = false;
-    let persistenceError: any = null;
+    try {
+      const fullOrderSyncPayload = {
+        ...orderPayload,
+        order: newOrder,
+        id: orderId,
+        order_number: orderNo,
+        items: orderItems,
+        total,
+        subtotal,
+        delivery_charge: deliveryCharge,
+      };
 
-    // ATTEMPT 1: Authoritative Direct Firestore write
-    if (db && !isClientQuotaCooldownActive()) {
-      try {
-        await Promise.race([
-          setDoc(doc(db, 'orders', orderId), firestoreOrder, { merge: true }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore network write timeout (9s)')), 9000)
-          ),
-        ]);
-        firestorePersisted = true;
-        console.log(`[ORDER_CREATE_SUCCESS] Direct Firestore persistence confirmed for order ${orderId} (${orderNo})`);
-
-        // Asynchronously mirror order to server database in background without blocking customer UI
-        tryApi('/api/orders', {
+      const apiRes = await tryApi<{ success: boolean; order?: Order; error?: string; code?: string }>(
+        '/api/orders',
+        {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...orderPayload,
-            order: newOrder,
-            id: orderId,
-            order_number: orderNo,
-            items: orderItems,
-            total,
-            subtotal,
-            delivery_charge: deliveryCharge,
-          }),
-          timeoutMs: 8000,
-        }).catch(() => {});
-      } catch (directErr: any) {
-        persistenceError = directErr;
-        handleStoreFirestoreError('Direct order write', directErr);
-        console.warn(`[ORDER_CREATE_DIRECT_WARN] Direct Firestore write note for ${orderId}:`, directErr?.message || directErr);
-      }
-    }
-
-    // ATTEMPT 2: Server API Proxy to Firestore & Server Database (mirrored if client direct write encountered network/quota barrier)
-    if (!firestorePersisted) {
-      try {
-        const fullOrderSyncPayload = {
-          ...orderPayload,
-          order: newOrder,
-          id: orderId,
-          order_number: orderNo,
-          items: orderItems,
-          total,
-          subtotal,
-          delivery_charge: deliveryCharge,
-        };
-        const apiRes = await tryApi<{ success: boolean; message?: string; order?: any; error?: string }>('/api/orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': orderId,
+          },
           body: JSON.stringify(fullOrderSyncPayload),
-          timeoutMs: 10000,
-        });
-
-        if (apiRes.success && (apiRes.data?.success || apiRes.data?.order)) {
-          firestorePersisted = true;
-          console.log(`[ORDER_CREATE_SUCCESS] Server database persistence confirmed for order ${orderId} (${orderNo})`);
-        } else {
-          persistenceError = new Error(apiRes.data?.error || apiRes.error || 'Server order endpoint rejected order');
+          timeoutMs: 15000,
         }
-      } catch (apiErr: any) {
-        persistenceError = apiErr;
-        console.warn(`[ORDER_CREATE_API_WARN] Server API fallback error for ${orderId}:`, apiErr?.message || apiErr);
-      }
-    }
+      );
 
-    // STRICT PERSISTENCE GATE:
-    // Every successful customer order must be persisted in Firestore BEFORE the customer is told that the order was successfully placed.
-    if (!firestorePersisted) {
-      console.error(`[ORDER_CREATE_FAILED] Order ${orderId} (${orderNo}) could not be written to Firestore:`, persistenceError?.message || persistenceError);
+      if (!apiRes.success || !apiRes.data?.success || !apiRes.data?.order) {
+        const errCode = apiRes.code || apiRes.data?.code || '';
+        const errMsg = apiRes.data?.error || apiRes.error || 'D1 did not confirm order persistence';
+        const wrapped: any = new Error(errMsg);
+        wrapped.code = errCode;
+        throw wrapped;
+      }
+
+      confirmedOrder = apiRes.data.order;
+      confirmedTotal = Number(confirmedOrder.total ?? total);
+
+      console.log(`[ORDER_CREATE_SUCCESS] D1 persistence confirmed for order ${orderId} (${orderNo})`);
+    } catch (apiErr: any) {
+      console.error(`[ORDER_CREATE_FAILED] D1 could not confirm order ${orderId}:`, apiErr?.message || apiErr);
+      if (apiErr?.code === 'INSUFFICIENT_STOCK' || String(apiErr?.message || '').toLowerCase().includes('stock')) {
+        return {
+          success: false,
+          error: `স্টক পর্যাপ্ত নয়: ${apiErr?.message || 'অনুগ্রহ করে পণ্যের পরিমাণ কমিয়ে আবার চেষ্টা করুন।'}`,
+        };
+      }
       return {
         success: false,
-        error:
-          'অর্ডারটি ডাটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন। (Order could not be saved to server database. Please check connection and try again.)',
+        error: 'অর্ডারটি সার্ভারে সংরক্ষণ করা যায়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন। (Order could not be saved. Please check your connection and try again.)',
       };
     }
-
-    // Secondary non-blocking updates (customer record & stock count in Firestore)
-    try {
-      if (db && !isClientQuotaCooldownActive()) {
-        setDoc(doc(db, 'customers', customerId), firestoreCustomer, { merge: true }).catch((e) => handleStoreFirestoreError('Customer write', e));
-        Promise.all(stockUpdatePromises).catch(() => {});
-      }
-    } catch {}
-
     // Update local cache so customer device immediately sees their own order
     const orders = getLocal<Order[]>(ORDERS_KEY, INITIAL_ORDERS);
-    orders.unshift(newOrder);
+    orders.unshift(confirmedOrder);
     setLocal(ORDERS_KEY, orders);
 
     const customers = getLocal<Customer[]>(CUSTOMERS_KEY, INITIAL_CUSTOMERS);
     const custIdx = customers.findIndex((c) => c.phone === orderPayload.phone);
     if (custIdx >= 0) {
       customers[custIdx].total_orders = (customers[custIdx].total_orders || 0) + 1;
-      customers[custIdx].total_spent = (customers[custIdx].total_spent || 0) + total;
+      customers[custIdx].total_spent = (customers[custIdx].total_spent || 0) + confirmedTotal;
       customers[custIdx].updated_at = new Date().toISOString();
     } else {
-      customers.push(customerData);
+      customers.push({ ...customerData, total_spent: confirmedTotal });
     }
     setLocal(CUSTOMERS_KEY, customers);
 
     // Save to idempotency cache ONLY after confirmed successful write
-    this._recentOrderSignatures.set(submissionSig, { timestamp: Date.now(), order: newOrder });
+    this._recentOrderSignatures.set(submissionSig, { timestamp: Date.now(), order: confirmedOrder });
     if (this._recentOrderSignatures.size > 50) {
       const oldestKey = this._recentOrderSignatures.keys().next().value;
       if (oldestKey) this._recentOrderSignatures.delete(oldestKey);
@@ -2086,7 +1894,7 @@ export const storeService = {
 
     notifyOrdersChanged();
 
-    return { success: true, order: newOrder };
+    return { success: true, order: confirmedOrder };
   },
 
   /**
@@ -3124,50 +2932,28 @@ export const storeService = {
     return null;
   },
 
-  // 6. CATEGORIES
+  // 6. CATEGORIES (Cloudflare D1 authoritative)
   async getCategories(): Promise<Category[]> {
     let cats: Category[] = [];
-    let firestoreSuccess = false;
-    // 1. Try Firestore if quota cooldown is not active (protected by 2500ms safety timeout)
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snap = await Promise.race([
-          getDocs(collection(db, 'categories')),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore getCategories timeout')), 2500)
-          ),
-        ]);
-        if (snap && !snap.empty) {
-          firestoreSuccess = true;
-          snap.forEach((d) => {
-            const item = d.data() as Category;
-            cats.push({ ...item, id: String(item.id || d.id) });
-          });
-          setLocal(CATEGORIES_KEY, cats);
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getCategories', e);
+    let d1Loaded = false;
+
+    try {
+      const apiRes = await tryApi<{ success: boolean; categories: Category[] }>('/api/categories?all=true', {
+        timeoutMs: 8000,
+      });
+      if (apiRes.success && Array.isArray(apiRes.data?.categories)) {
+        cats = apiRes.data.categories;
+        setLocal(CATEGORIES_KEY, cats);
+        d1Loaded = true;
       }
+    } catch (e) {
+      console.warn('D1 getCategories error:', e);
     }
 
-    if (!firestoreSuccess || isClientQuotaCooldownActive()) {
-      try {
-        const apiRes = await tryApi<{ success: boolean; categories: Category[] }>('/api/categories?all=true');
-        if (apiRes.success && Array.isArray(apiRes.data?.categories) && apiRes.data.categories.length > 0) {
-          cats = apiRes.data.categories;
-          setLocal(CATEGORIES_KEY, cats);
-          firestoreSuccess = true;
-        }
-      } catch (e) {
-        console.warn('REST API fallback getCategories error:', e);
-      }
-    }
-
-    if (!firestoreSuccess) {
+    if (!d1Loaded) {
       cats = getLocal<Category[]>(CATEGORIES_KEY, INITIAL_CATEGORIES);
     }
 
-    // Always reconcile with products in case there are unindexed categories
     const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
     return reconcileCategories(cats, prods);
   },
@@ -3333,46 +3119,25 @@ export const storeService = {
     return { success: true };
   },
 
-  // 7. SUBCATEGORIES
+  // 7. SUBCATEGORIES (Cloudflare D1 authoritative)
   async getSubCategories(categorySlug?: string): Promise<SubCategory[]> {
     let subcats: SubCategory[] = [];
-    let firestoreSuccess = false;
-    // 1. Try Firestore if quota cooldown is not active (protected by 2500ms safety timeout)
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snap = await Promise.race([
-          getDocs(collection(db, 'subcategories')),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore getSubCategories timeout')), 2500)
-          ),
-        ]);
-        if (snap && !snap.empty) {
-          firestoreSuccess = true;
-          snap.forEach((d) => {
-            const item = d.data() as SubCategory;
-            subcats.push({ ...item, id: String(item.id || d.id) });
-          });
-          setLocal(SUBCATEGORIES_KEY, subcats);
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getSubCategories', e);
+    let d1Loaded = false;
+
+    try {
+      const apiRes = await tryApi<{ success: boolean; subcategories: SubCategory[] }>('/api/subcategories?all=true', {
+        timeoutMs: 8000,
+      });
+      if (apiRes.success && Array.isArray(apiRes.data?.subcategories)) {
+        subcats = apiRes.data.subcategories;
+        setLocal(SUBCATEGORIES_KEY, subcats);
+        d1Loaded = true;
       }
+    } catch (e) {
+      console.warn('D1 getSubCategories error:', e);
     }
 
-    if (!firestoreSuccess || isClientQuotaCooldownActive()) {
-      try {
-        const apiRes = await tryApi<{ success: boolean; subcategories: SubCategory[] }>('/api/subcategories?all=true');
-        if (apiRes.success && Array.isArray(apiRes.data?.subcategories) && apiRes.data.subcategories.length > 0) {
-          subcats = apiRes.data.subcategories;
-          setLocal(SUBCATEGORIES_KEY, subcats);
-          firestoreSuccess = true;
-        }
-      } catch (e) {
-        console.warn('REST API fallback getSubCategories error:', e);
-      }
-    }
-
-    if (!firestoreSuccess) {
+    if (!d1Loaded) {
       subcats = getLocal<SubCategory[]>(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
     }
 
@@ -4114,44 +3879,22 @@ export const storeService = {
     return result;
   },
 
-  // 7. BRAND MANAGEMENT
+  // 7. BRAND MANAGEMENT (Cloudflare D1 authoritative)
   async getBrands(activeOnly: boolean = false): Promise<Brand[]> {
     let brands: Brand[] = [];
-    let firestoreSuccess = false;
 
-    // 1. Firestore if quota cooldown is not active
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snap = await getDocs(collection(db, 'brands'));
-        if (!snap.empty) {
-          firestoreSuccess = true;
-          snap.forEach((d) => {
-            const item = d.data() as Brand;
-            brands.push({ ...item, id: String(item.id || d.id) });
-          });
-          if (brands.length > 0) {
-            setLocal(BRANDS_KEY, brands);
-          }
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getBrands', e);
+    try {
+      const apiResult = await tryApi<{ success: boolean; brands: Brand[] }>('/api/brands?all=true', {
+        timeoutMs: 8000,
+      });
+      if (apiResult.success && Array.isArray(apiResult.data?.brands)) {
+        brands = apiResult.data.brands;
+        setLocal(BRANDS_KEY, brands);
       }
+    } catch {
+      // ignore
     }
 
-    // 2. REST API fallback
-    if (!firestoreSuccess || brands.length === 0) {
-      try {
-        const apiResult = await tryApi<{ success: boolean; brands: Brand[] }>('/api/brands?all=true');
-        if (apiResult.success && Array.isArray(apiResult.data?.brands) && apiResult.data.brands.length > 0) {
-          brands = apiResult.data.brands;
-          setLocal(BRANDS_KEY, brands);
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // 3. Local Cache fallback
     if (brands.length === 0) {
       brands = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
     }
