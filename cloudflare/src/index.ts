@@ -3526,7 +3526,7 @@ export default {
           if (row.day) dailyCostMap.set(row.day, Number(row.cost || 0));
         }
 
-        const dailySalesHistory: Array<{ date: string; orders: number; sales: number; profit: number }> = [];
+        const dailySalesHistory: Array<{ date: string; label: string; orders: number; sales: number; profit: number }> = [];
         for (let i = 13; i >= 0; i--) {
           const dayStr = new Date(bstNow.getTime() - i * 86400000).toISOString().slice(0, 10);
           const agg = dailyOrderMap.get(dayStr);
@@ -3535,6 +3535,7 @@ export default {
           const cost = dailyCostMap.get(dayStr) || 0;
           dailySalesHistory.push({
             date: dayStr,
+            label: dayStr.split("-").slice(1).join("/"),
             orders: ordersCount,
             sales,
             profit: Math.max(0, sales - cost)

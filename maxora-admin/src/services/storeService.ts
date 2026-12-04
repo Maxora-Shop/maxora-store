@@ -2268,13 +2268,14 @@ export const storeService = {
       const b = dayBucket.get(dayStr);
       return {
         date: dayStr,
+        label: dayStr.split('-').slice(1).join('/'),
         orders: b ? b.orders : 0,
         sales: b ? b.sales : 0,
         profit: b ? Math.max(0, b.sales - b.cost) : 0,
       };
     });
 
-    const productById = new Map(products.map((p) => [String(p.id), p]));
+    const productById = new Map<string, Product>(products.map((p: Product) => [String(p.id), p]));
     const best_products = Array.from(bestMap.values())
       .sort((a, b) => b.quantity - a.quantity || b.sales - a.sales)
       .slice(0, 6)

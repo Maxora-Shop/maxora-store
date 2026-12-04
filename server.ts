@@ -144,6 +144,22 @@ app.get('/api/sync-version', (req, res) => {
   });
 });
 
+// Catalog version endpoint (parity with Cloudflare Worker /api/catalog/version)
+app.get('/api/catalog/version', (_req, res) => {
+  const version = Math.max(
+    syncVersions.products || 1,
+    syncVersions.settings || 1,
+    syncVersions.categories || 1
+  );
+  res.setHeader('Cache-Control', 'public, max-age=15');
+  res.json({
+    success: true,
+    source: 'local',
+    version,
+    updated_at: new Date(version).toISOString(),
+  });
+});
+
 // In-memory + file persistence DB
 const DB_FILE = path.join(process.cwd(), 'maxora_db.json');
 
@@ -4360,6 +4376,14 @@ Sitemap: https://maxorabd.com/sitemap.xml
 // ==========================================
 async function startServer() {
   await Promise.allSettled([syncFirestoreProducts(), syncFirestoreSettings()]);
+  // Prevent unhandled /api/* requests from falling through to Vite middleware or SPA HTML fallback
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({
+      success: false,
+      error: `API route not found: ${req.method} ${req.path}`,
+    });
+  });
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: {
