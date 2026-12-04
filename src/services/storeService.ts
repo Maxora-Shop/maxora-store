@@ -3,21 +3,6 @@ import { INITIAL_SETTINGS, INITIAL_PRODUCTS, INITIAL_ORDERS, INITIAL_CUSTOMERS, 
 import { reconcileCategories, reconcileSubCategories } from '../utils/categoryCompatibility';
 import { generateSlug, getProductSlug } from '../utils/seo';
 import { matchesTaxonomyField } from '../utils/taxonomy';
-import { db } from '../firebase';
-import {
-  collection,
-  doc,
-  getDocs,
-  getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  orderBy,
-  where,
-  onSnapshot,
-  writeBatch,
-} from 'firebase/firestore';
 
 const SETTINGS_KEY = 'maxora_settings_v1';
 const PRODUCTS_KEY = 'maxora_products_v1';
@@ -507,11 +492,10 @@ async function refreshProductsFromD1() {
     const products: Product[] = [];
     let offset = 0;
 
+    const versionSuffix = lastKnownVersions.products !== undefined ? `&v=${lastKnownVersions.products}` : '';
+
     for (let page = 0; page < 20; page++) {
-      const res = await fetch(`${API_BASE}/api/products?limit=50&offset=${offset}`, {
-        cache: 'no-store',
-        headers: { 'Cache-Control': 'no-cache' }
-      });
+      const res = await fetch(`${API_BASE}/api/products?limit=100&offset=${offset}${versionSuffix}`);
       if (!res.ok) throw new Error(`D1 products HTTP ${res.status}`);
 
       const json = await res.json();
@@ -533,7 +517,7 @@ async function refreshProductsFromD1() {
 
     // Also refresh public settings from D1 so banner/delivery changes sync automatically
     try {
-      const settingsRes = await fetch(`${API_BASE}/api/settings`, { cache: 'no-store' });
+      const settingsRes = await fetch(`${API_BASE}/api/settings${versionSuffix ? `?v=${lastKnownVersions.products}` : ''}`);
       if (settingsRes.ok) {
         const settingsJson = await settingsRes.json();
         if (settingsJson?.settings) {
@@ -557,7 +541,7 @@ function initServerLiveSync() {
     pollTimer = setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
       try {
-        const res = await fetch(`${API_BASE}/api/catalog/version`, { cache: 'no-store' });
+        const res = await fetch(`${API_BASE}/api/catalog/version`);
         if (res.ok) {
           const json = await res.json();
           const version = Number(json?.version);
@@ -571,7 +555,7 @@ function initServerLiveSync() {
           }
         }
       } catch {}
-    }, 10000);
+    }, 60000);
   }
 }
 
@@ -622,7 +606,7 @@ const API_BASE = (typeof import.meta !== 'undefined' && (import.meta as any).env
   ? String((import.meta as any).env.VITE_API_URL).replace(/\/$/, '') 
   : isInternalHost
     ? '' 
-    : '';
+    : 'https://api.maxorabd.com';
 
 function getAuthHeaders(adminPassword?: string): Record<string, string> {
   void adminPassword;
@@ -647,16 +631,26 @@ async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: numb
     const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
 
     const { timeoutMs: _, ...fetchOptions } = options || {};
+    const method = (fetchOptions.method || 'GET').toUpperCase();
+    const isPrivateOrMutation =
+      method !== 'GET' ||
+      url.startsWith('/api/admin') ||
+      url.startsWith('/api/orders') ||
+      url.startsWith('/api/payment');
 
     const res = await fetch(fullUrl, {
-      credentials: 'include',
-      cache: 'no-store',
+      credentials: isPrivateOrMutation ? 'include' : 'omit',
+      cache: isPrivateOrMutation ? 'no-store' : 'default',
       ...fetchOptions,
-      headers: {
-        'Pragma': 'no-cache',
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        ...(fetchOptions.headers || {}),
-      },
+      headers: isPrivateOrMutation
+        ? {
+            'Pragma': 'no-cache',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            ...(fetchOptions.headers || {}),
+          }
+        : {
+            ...(fetchOptions.headers || {}),
+          },
       signal: controller.signal,
     }).finally(() => clearTimeout(timeoutId));
 
@@ -675,147 +669,14 @@ async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: numb
   }
 }
 
-// Guaranteed Firestore products query that times out after timeoutMs rather than hanging indefinitely
-async function fetchFirestoreProductsWithTimeout(timeoutMs = 2000): Promise<{ data: any; id: string }[]> {
-  let timer: any;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`Firestore getProducts query timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    const snap = await Promise.race([
-      getDocs(collection(db, 'products')),
-      timeoutPromise,
-    ]);
-    const docs: { data: any; id: string }[] = [];
-    if (snap && !snap.empty) {
-      snap.forEach((d) => docs.push({ data: d.data(), id: d.id }));
-    }
-    return docs;
-  } catch (err) {
-    handleStoreFirestoreError('Firestore getProducts', err);
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
+// Legacy Firestore helpers retired — Maxora Shop BD runs 100% on Cloudflare Workers + D1 + R2.
+async function fetchFirestoreProductsWithTimeout(_timeoutMs = 2000): Promise<{ data: any; id: string }[]> {
+  return [];
 }
 
-// Seed initial products and multi-tier taxonomy to Firestore if empty
-let isSeeding = false;
 export async function seedInitialDataIfNeeded() {
-  if (typeof window !== 'undefined' && localStorage.getItem('maxora_db_seeded_v3') === 'true') {
-    return;
-  }
-  if (isSeeding || isClientQuotaCooldownActive()) return;
-  isSeeding = true;
-  try {
-    // 1. Seed Products if empty
-    // Product catalog is managed exclusively by Cloudflare D1.
-    // Do not read from or seed the legacy Firebase products collection.
-
-    // 2. Seed Categories if empty
-    const catSnap = await getDocs(collection(db, 'categories'));
-    if (catSnap.empty) {
-      const batch = writeBatch(db);
-      for (const c of INITIAL_CATEGORIES) {
-        const ref = doc(db, 'categories', c.id);
-        batch.set(ref, c);
-      }
-      await batch.commit();
-      console.log('Seeded initial categories to Firestore');
-      setLocal(CATEGORIES_KEY, INITIAL_CATEGORIES);
-      notifyCategoriesChanged();
-    }
-
-    // 3. Seed Subcategories if empty
-    const subSnap = await getDocs(collection(db, 'subcategories'));
-    if (subSnap.empty) {
-      const batch = writeBatch(db);
-      for (const s of INITIAL_SUBCATEGORIES) {
-        const ref = doc(db, 'subcategories', s.id);
-        batch.set(ref, s);
-      }
-      await batch.commit();
-      console.log('Seeded initial subcategories to Firestore');
-      setLocal(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
-      notifySubCategoriesChanged();
-    }
-
-    // 4. Seed Product Types (Tier 3) if empty
-    const typeSnap = await getDocs(collection(db, 'product_types'));
-    if (typeSnap.empty) {
-      const batch = writeBatch(db);
-      for (const t of INITIAL_PRODUCT_TYPES) {
-        const ref = doc(db, 'product_types', t.id);
-        batch.set(ref, t);
-      }
-      await batch.commit();
-      console.log('Seeded initial product types to Firestore');
-      setLocal(PRODUCT_TYPES_KEY, INITIAL_PRODUCT_TYPES);
-      notifyProductTypesChanged();
-    }
-
-    // 5. Seed Child Categories (Tier 4) if empty
-    const childSnap = await getDocs(collection(db, 'child_categories'));
-    if (childSnap.empty) {
-      const batch = writeBatch(db);
-      for (const ch of INITIAL_CHILD_CATEGORIES) {
-        const ref = doc(db, 'child_categories', ch.id);
-        batch.set(ref, ch);
-      }
-      await batch.commit();
-      console.log('Seeded initial child categories to Firestore');
-      setLocal(CHILD_CATEGORIES_KEY, INITIAL_CHILD_CATEGORIES);
-      notifyChildCategoriesChanged();
-    }
-
-    // 6. Seed Reviews if empty
-    const revSnap = await getDocs(collection(db, 'reviews'));
-    if (revSnap.empty) {
-      const batch = writeBatch(db);
-      for (const r of INITIAL_REVIEWS) {
-        const ref = doc(db, 'reviews', String(r.id));
-        batch.set(ref, r);
-      }
-      await batch.commit();
-      console.log('Seeded initial reviews to Firestore');
-      setLocal(REVIEWS_KEY, INITIAL_REVIEWS);
-      notifyReviewsChanged();
-    }
-
-    // 7. Seed Brands if empty
-    const brandSnap = await getDocs(collection(db, 'brands'));
-    if (brandSnap.empty) {
-      const batch = writeBatch(db);
-      for (const b of INITIAL_BRANDS) {
-        const ref = doc(db, 'brands', b.id);
-        batch.set(ref, b);
-      }
-      await batch.commit();
-      console.log('Seeded initial brands to Firestore');
-      setLocal(BRANDS_KEY, INITIAL_BRANDS);
-      notifyBrandsChanged();
-    }
-
-    // 8. Store Settings
-    const settingsDoc = await getDoc(doc(db, 'settings', 'store_settings'));
-    if (!settingsDoc.exists()) {
-      await setDoc(doc(db, 'settings', 'store_settings'), { ...INITIAL_SETTINGS, seeded_v1: true }, { merge: true });
-    }
-
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('maxora_db_seeded_v3', 'true');
-    }
-  } catch (e) {
-    handleStoreFirestoreError('Firestore seeding check', e);
-  } finally {
-    isSeeding = false;
-  }
+  return;
 }
-
-// Seed in background
-seedInitialDataIfNeeded();
 
 export const storeService = {
   // Synchronous Cache Getters for zero-flicker instant hydration
@@ -1055,13 +916,6 @@ export const storeService = {
       headers: getAuthHeaders(adminPassword),
       body: JSON.stringify(updated),
     }).catch(() => {});
-
-    // 3. Mirror to Cloud Firestore safely in background without blocking or throwing on quota limits
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'settings', 'store_settings'), cleanForFirestore(updated), { merge: true }),
-      2500,
-      'updateSettings'
-    );
 
     return { success: true, settings: updated };
   },
@@ -1320,32 +1174,16 @@ export const storeService = {
       }
     };
 
-    // 1. PRIMARY & AUTHORITATIVE: Fetch directly from Cloud Firestore
-    let firestoreLoaded = false;
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snap = await getDocs(collection(db, 'products'));
-        if (!snap.empty) {
-          snap.forEach((d) => registerProduct(d.data(), d.id));
-          firestoreLoaded = true;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getAllAdminProducts', e);
+    // 1. PRIMARY & AUTHORITATIVE: Fetch directly from Cloudflare D1 Admin API
+    try {
+      const apiResult = await tryApi<{ success: boolean; products: Product[] }>('/api/admin/products', {
+        headers: getAuthHeaders(adminPassword),
+      });
+      if (apiResult.success && Array.isArray(apiResult.data?.products) && apiResult.data.products.length > 0) {
+        apiResult.data.products.forEach((p) => registerProduct(p));
       }
-    }
-
-    // 2. SECONDARY (only if Firestore read returned 0 products or was unreachable): Try REST API
-    if (!firestoreLoaded || prodMap.size === 0) {
-      try {
-        const apiResult = await tryApi<{ success: boolean; products: Product[] }>('/api/admin/products', {
-          headers: getAuthHeaders(adminPassword),
-        });
-        if (apiResult.success && Array.isArray(apiResult.data?.products) && apiResult.data.products.length > 0) {
-          apiResult.data.products.forEach((p) => registerProduct(p));
-        }
-      } catch (e) {
-        console.warn('API getAllAdminProducts warning:', e);
-      }
+    } catch (e) {
+      console.warn('API getAllAdminProducts warning:', e);
     }
 
     // 3. ALWAYS MERGE LOCAL PRODUCTS (ensures freshly uploaded products from admin are NEVER dropped):
@@ -1561,21 +1399,6 @@ export const storeService = {
         tryApi('/api/revalidate', { method: 'POST' }).catch(() => {});
       }).catch(() => {});
     }
-
-    // 4. Safe Cloud Firestore delete in background without blocking
-    safeFirestoreWrite(async () => {
-      await deleteDoc(doc(db, 'products', targetDocId));
-      if (idStr !== targetDocId) {
-        await deleteDoc(doc(db, 'products', idStr)).catch(() => {});
-      }
-      await setDoc(doc(db, 'deleted_products', targetDocId), {
-        id: targetDocId,
-        sku: target?.sku || '',
-        slug: target?.slug || '',
-        deleted: true,
-        deleted_at: new Date().toISOString(),
-      }, { merge: true }).catch(() => {});
-    }, 2500, 'deleteProduct');
 
     return { success: true };
   },
@@ -1909,7 +1732,7 @@ export const storeService = {
     email?: string;
   }): Promise<{ success: boolean; payment_url?: string; order_id?: string; order_number?: string; error?: string }> {
     try {
-      const res = await fetch('/api/payment/uddoktapay/initiate', {
+      const res = await fetch(`${API_BASE}/api/payment/uddoktapay/initiate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1964,7 +1787,7 @@ export const storeService = {
     }>;
   }> {
     try {
-      const res = await fetch('/api/payment/config');
+      const res = await fetch(`${API_BASE}/api/payment/config`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     } catch {
@@ -1983,8 +1806,9 @@ export const storeService = {
    */
   async testUddoktaPayConnection(apiKey?: string, apiUrl?: string): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
-      const res = await fetch('/api/admin/payment/test-connection', {
+      const res = await fetch(`${API_BASE}/api/admin/payment/test-connection`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey, apiUrl })
       });
@@ -1997,29 +1821,10 @@ export const storeService = {
   async trackOrder(queryStr: string): Promise<{ success: boolean; order?: Order; error?: string }> {
     const q = queryStr.trim().toLowerCase();
 
-    // 1. Query from Firestore
-    try {
-      const snap = await getDocs(collection(db, 'orders'));
-      let foundOrder: Order | undefined;
-      snap.forEach((d) => {
-        const o = d.data() as Order;
-        if (
-          o.order_number?.toLowerCase() === q ||
-          o.phone?.toLowerCase() === q ||
-          String(o.id).toLowerCase() === q
-        ) {
-          foundOrder = o;
-        }
-      });
-      if (foundOrder) {
-        return { success: true, order: foundOrder };
-      }
-    } catch (e) {
-      console.warn('Firestore trackOrder error:', e);
-    }
-
+    // 1. Authoritative Cloudflare D1 Order Tracking API
     const apiResult = await tryApi<{ success: boolean; order?: Order; error?: string }>(
-      `/api/orders/track/${encodeURIComponent(queryStr.trim())}`
+      `/api/orders/track/${encodeURIComponent(queryStr.trim())}`,
+      { timeoutMs: 8000 }
     );
 
     if (apiResult.success && apiResult.data?.order) {
@@ -2107,32 +1912,11 @@ export const storeService = {
       }
     };
 
-    // 1. Authoritative Firestore Fetch
-    if (db) {
-      try {
-        const snap = await Promise.race([
-          getDocs(collection(db, 'orders')),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore getDocs timeout (8s)')), 8000)
-          ),
-        ]);
-        if (snap && !snap.empty) {
-          snap.forEach((d) => {
-            registerOrder(d.data(), d.id);
-          });
-        }
-      } catch (e: any) {
-        console.warn('[ADMIN_ORDERS_LOAD_FAILED] Firestore orders read note:', e?.message || e);
-      }
-    }
-
-    // 2. Fetch from REST API (server database source of truth)
+    // 1. Fetch from Cloudflare D1 REST API (authoritative backend)
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('maxora_admin_token') : null;
-      const pass = adminPassword || (token ? null : '123456');
       const url = statusFilter ? `/api/admin/orders?status=${encodeURIComponent(statusFilter)}` : '/api/admin/orders';
       const apiResult = await tryApi<{ success: boolean; orders: Order[] }>(url, {
-        headers: getAuthHeaders(pass || undefined),
+        headers: getAuthHeaders(adminPassword || undefined),
       });
 
       if (apiResult.success && Array.isArray(apiResult.data?.orders)) {
@@ -2202,23 +1986,7 @@ export const storeService = {
           timelineEvent,
         ];
 
-    // 1. Update Firestore
-    try {
-      await setDoc(
-        doc(db, 'orders', idStr),
-        {
-          status,
-          order_status: status,
-          updated_at: new Date().toISOString(),
-          timeline: updatedTimeline,
-        },
-        { merge: true }
-      );
-    } catch (e) {
-      console.warn('Firestore update order status error:', e);
-    }
-
-    // 2. Local
+    // 1. Local cache update
     if (index !== -1) {
       orders[index].status = status;
       orders[index].order_status = status;
@@ -2245,14 +2013,7 @@ export const storeService = {
   async updateOrder(orderData: Partial<Order> & { id: string | number }, adminPassword?: string): Promise<{ success: boolean }> {
     const idStr = String(orderData.id);
 
-    // 1. Firestore
-    try {
-      await setDoc(doc(db, 'orders', idStr), { ...orderData, updated_at: new Date().toISOString() }, { merge: true });
-    } catch (e) {
-      console.warn('Firestore update order error:', e);
-    }
-
-    // 2. Local
+    // 1. Local cache update
     const orders = getLocal<Order[]>(ORDERS_KEY, []);
     const index = orders.findIndex((o) => String(o.id) === idStr || String(o.order_number) === idStr);
     if (index !== -1) {
@@ -2439,17 +2200,7 @@ export const storeService = {
     // Mark as deleted in cache tracking
     markOrderDeleted(idStr, orderNo);
 
-    // 1. Firestore: Delete by ID and by order number doc ref if different
-    try {
-      await deleteDoc(doc(db, 'orders', idStr));
-      if (orderNo && orderNo !== idStr) {
-        await deleteDoc(doc(db, 'orders', orderNo)).catch(() => {});
-      }
-    } catch (e) {
-      console.warn('Firestore delete order error:', e);
-    }
-
-    // 2. Local storage: Filter out matching order
+    // 1. Local storage: Filter out matching order
     const filtered = orders.filter(
       (o) => String(o.id) !== idStr && o.order_number !== idStr && String(o.id) !== target?.id
     );
@@ -2469,127 +2220,20 @@ export const storeService = {
     return { success: true };
   },
 
-  subscribeToOrders(callback: (orders: Order[]) => void): () => void {
-    if (!db) return () => {};
-    try {
-      console.log('[ADMIN_ORDERS_LISTENER_CONNECTED] Establishing real-time listener on orders collection');
-      const q = collection(db, 'orders');
-      let isUnsubscribed = false;
-      let reconnectTimer: any = null;
-
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
-          const orderMap = new Map<string, Order>();
-          const deletedIds = getDeletedOrderIds();
-
-          snapshot.forEach((d) => {
-            const o = d.data() as any;
-            if (!o) return;
-            const id = String(o.id || d.id || '');
-            const orderNumber = String(o.order_number || (id ? `MX-${id.slice(-6)}` : ''));
-            if (!id && !orderNumber) return;
-            if (deletedIds.has(id) || (orderNumber && deletedIds.has(orderNumber))) return;
-            if (
-              ['ord-001', 'ord-002', 'ord-003'].includes(id) ||
-              ['Tanvir Ahmed', 'Farhana Yasmin'].includes(o.customer_name)
-            ) {
-              return;
-            }
-
-            const mappedOrder: Order = {
-              id: id || orderNumber,
-              order_number: orderNumber || `MX-${id.slice(-6)}`,
-              customer_id: o.customer_id || `cust-${(o.phone || '').replace(/[^0-9]/g, '')}`,
-              customer_name: o.customer_name || 'Customer',
-              phone: o.phone || o.customer_phone || '',
-              alt_phone: o.alt_phone || '',
-              email: o.email || '',
-              district: o.district || '',
-              thana: o.thana || o.area || '',
-              area: o.area || '',
-              address: o.address || '',
-              delivery_area: o.delivery_area || 'inside_dhaka',
-              delivery_charge: Number(o.delivery_charge || 0),
-              subtotal: Number(o.subtotal || 0),
-              total: o.total !== undefined ? Number(o.total) : Number(o.total_amount || 0),
-              total_amount: o.total !== undefined ? Number(o.total) : Number(o.total_amount || 0),
-              status: (o.status || o.order_status || 'Pending') as OrderStatus,
-              payment_method: o.payment_method || 'Cash on Delivery',
-              note: o.note || '',
-              items: Array.isArray(o.items) ? o.items : [],
-              timeline: Array.isArray(o.timeline) && o.timeline.length > 0 ? o.timeline : [
-                {
-                  status: (o.status || o.order_status || 'Pending'),
-                  timestamp: o.created_at || new Date().toISOString(),
-                  note: 'Order placed by customer via Cash on Delivery',
-                  by: 'Customer',
-                },
-              ],
-              created_at: o.created_at || new Date().toISOString(),
-              updated_at: o.updated_at || new Date().toISOString(),
-            };
-            orderMap.set(mappedOrder.id, mappedOrder);
-          });
-
-          const orders = Array.from(orderMap.values());
-          orders.sort(
-            (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-          );
-          setLocal(ORDERS_KEY, orders);
-          console.log(`[ADMIN_NEW_ORDER_RECEIVED] Real-time orders updated. Count: ${orders.length}`);
-          callback(orders);
-        },
-        (err) => {
-          console.warn('[ADMIN_ORDERS_LOAD_FAILED] Real-time orders subscription warning:', err?.message || err);
-          if (!isUnsubscribed && !reconnectTimer) {
-            reconnectTimer = setTimeout(() => {
-              if (isUnsubscribed) return;
-              this.getAllAdminOrders('', '').then((list) => {
-                if (list && list.length > 0) callback(list);
-              }).catch(() => {});
-            }, 8000);
-          }
-        }
-      );
-
-      return () => {
-        isUnsubscribed = true;
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        unsubscribe();
-      };
-    } catch (e) {
-      console.warn('[ADMIN_ORDERS_LOAD_FAILED] Failed to initialize real-time orders listener:', e);
-      return () => {};
-    }
+  subscribeToOrders(_callback: (orders: Order[]) => void): () => void {
+    // Firestore realtime listener retired — Admin dashboard polls Cloudflare D1 API directly.
+    return () => {};
   },
 
   async getAllCustomers(adminPassword?: string): Promise<Customer[]> {
     let customers: Customer[] = [];
 
-    // 1. Firestore if quota cooldown is not active
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snap = await getDocs(collection(db, 'customers'));
-        if (!snap.empty) {
-          snap.forEach((d) => customers.push(d.data() as Customer));
-          if (customers.length > 0) {
-            setLocal(CUSTOMERS_KEY, customers);
-          }
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getAllCustomers', e);
-      }
-    }
-
-    if (customers.length === 0) {
-      const apiResult = await tryApi<{ success: boolean; customers: Customer[] }>('/api/admin/customers', {
-        headers: getAuthHeaders(adminPassword),
-      });
-      if (apiResult.success && Array.isArray(apiResult.data?.customers) && apiResult.data.customers.length > 0) {
-        customers = apiResult.data.customers;
-        setLocal(CUSTOMERS_KEY, customers);
-      }
+    const apiResult = await tryApi<{ success: boolean; customers: Customer[] }>('/api/admin/customers', {
+      headers: getAuthHeaders(adminPassword),
+    });
+    if (apiResult.success && Array.isArray(apiResult.data?.customers) && apiResult.data.customers.length > 0) {
+      customers = apiResult.data.customers;
+      setLocal(CUSTOMERS_KEY, customers);
     }
 
     if (customers.length === 0) {
@@ -2625,21 +2269,7 @@ export const storeService = {
       return (cleanPhone && cPhone === cleanPhone) || (cEmail && cEmail === cleanQuery.toLowerCase());
     });
 
-    // If not found in memory, try Firestore direct lookup
-    if (!found) {
-      try {
-        if (cleanPhone) {
-          const custDoc = await getDoc(doc(db, 'customers', `cust-${cleanPhone}`));
-          if (custDoc.exists()) {
-            found = custDoc.data() as Customer;
-          }
-        }
-      } catch (e) {
-        console.warn('Firestore direct customer lookup error:', e);
-      }
-    }
-
-    // Also check backend API if available
+    // Check Cloudflare Worker backend API if not found locally
     if (!found) {
       try {
         const apiRes = await tryApi<{ success: boolean; customer?: Customer; error?: string }>('/api/customer/login', {
@@ -2672,15 +2302,9 @@ export const storeService = {
           created_at: matchingOrder.created_at || new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
-        // Persist to local & Firestore
         const customersList = getLocal<Customer[]>(CUSTOMERS_KEY, INITIAL_CUSTOMERS);
         customersList.push(found);
         setLocal(CUSTOMERS_KEY, customersList);
-        try {
-          await setDoc(doc(db, 'customers', found.id), cleanForFirestore(found), { merge: true });
-        } catch {
-          // ignore
-        }
       } else {
         return {
           success: false,
@@ -2741,13 +2365,6 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // Save to Firestore
-    try {
-      await setDoc(doc(db, 'customers', customerId), cleanForFirestore(newCustomer), { merge: true });
-    } catch (e) {
-      console.warn('Firestore customerRegister error:', e);
-    }
-
     // Save locally
     const customers = getLocal<Customer[]>(CUSTOMERS_KEY, INITIAL_CUSTOMERS);
     const existingIdx = customers.findIndex((c) => c.id === customerId || c.phone === phone);
@@ -2758,7 +2375,7 @@ export const storeService = {
     }
     setLocal(CUSTOMERS_KEY, customers);
 
-    // Call backend API if running
+    // Sync to Cloudflare Worker backend API
     tryApi<{ success: boolean; customer: Customer }>('/api/customer/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2797,14 +2414,7 @@ export const storeService = {
       this.setCurrentCustomer(updated);
     }
 
-    // Sync to Firestore
-    try {
-      await setDoc(doc(db, 'customers', customerId), cleanForFirestore(updated), { merge: true });
-    } catch (e) {
-      console.warn('Firestore updateCustomerProfile error:', e);
-    }
-
-    // Sync to API
+    // Sync to Cloudflare Worker backend API
     tryApi('/api/customer/profile', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -2992,7 +2602,6 @@ export const storeService = {
           s.category_id = newCategory.id;
           s.category_slug = newCategory.slug;
           subcatsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'subcategories', s.id), cleanForFirestore(s), { merge: true }), 2000, 'Cascade subcategory write');
         }
       });
       if (subcatsChanged) {
@@ -3013,7 +2622,6 @@ export const storeService = {
           p.category_id = newCategory.id;
           p.category_slug = newCategory.slug;
           prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product write');
         }
       });
       if (prodsChanged) {
@@ -3033,7 +2641,7 @@ export const storeService = {
     setLocal(CATEGORIES_KEY, updated);
     notifyCategoriesChanged();
 
-    // 2. Persist to Backend API in background (updates server disk / maxora_db.json)
+    // 2. Persist to Cloudflare D1 Backend API
     tryApi('/api/admin/categories', {
       method: 'POST',
       headers: getAuthHeaders(adminPassword),
@@ -3044,13 +2652,6 @@ export const storeService = {
       headers: getAuthHeaders(adminPassword),
       body: JSON.stringify(newCategory),
     }).catch(() => {});
-
-    // 3. Persist to Firestore in background safely with timeout (never hangs UI)
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'categories', id), cleanForFirestore(newCategory), { merge: true }),
-      2500,
-      'saveCategory'
-    );
 
     return { success: true, category: newCategory };
   },
@@ -3077,11 +2678,6 @@ export const storeService = {
         p.category_id = '';
         p.category_slug = 'uncategorized';
         prodsChanged = true;
-        safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), {
-          category: 'Uncategorized',
-          category_id: '',
-          category_slug: 'uncategorized',
-        }, { merge: true }), 2000, 'Unlink product category');
       }
     });
     if (prodsChanged) {
@@ -3099,7 +2695,7 @@ export const storeService = {
 
     notifyCategoriesChanged();
 
-    // Delete from Backend API
+    // Delete from Cloudflare D1 Backend API
     tryApi(`/api/admin/categories/${categoryId}`, {
       method: 'DELETE',
       headers: getAuthHeaders(adminPassword),
@@ -3108,13 +2704,6 @@ export const storeService = {
       method: 'DELETE',
       headers: getAuthHeaders(adminPassword),
     }).catch(() => {});
-
-    // Delete from Firestore safely with timeout
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'categories', categoryId)),
-      2500,
-      'deleteCategory'
-    );
 
     return { success: true };
   },
@@ -3196,7 +2785,6 @@ export const storeService = {
           p.subcategory_id = newSubCategory.id;
           p.subcategory_slug = newSubCategory.slug;
           prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product subcategory write');
         }
       });
       if (prodsChanged) {
@@ -3212,7 +2800,6 @@ export const storeService = {
           t.subcategory_id = newSubCategory.id;
           t.subcategory_slug = newSubCategory.slug;
           typesChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'product_types', t.id), cleanForFirestore(t), { merge: true }), 2000, 'Cascade product_type subcategory write');
         }
       });
       if (typesChanged) {
@@ -3232,7 +2819,7 @@ export const storeService = {
     setLocal(SUBCATEGORIES_KEY, updated);
     notifySubCategoriesChanged();
 
-    // 2. Persist to Backend API
+    // 2. Persist to Cloudflare D1 Backend API
     tryApi('/api/admin/subcategories', {
       method: 'POST',
       headers: getAuthHeaders(adminPassword),
@@ -3243,13 +2830,6 @@ export const storeService = {
       headers: getAuthHeaders(adminPassword),
       body: JSON.stringify(newSubCategory),
     }).catch(() => {});
-
-    // 3. Persist to Firestore safely in background with timeout
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'subcategories', id), cleanForFirestore(newSubCategory), { merge: true }),
-      2500,
-      'saveSubCategory'
-    );
 
     return { success: true, subCategory: newSubCategory };
   },
@@ -3276,11 +2856,6 @@ export const storeService = {
         p.subcategory_id = '';
         p.subcategory_slug = '';
         prodsChanged = true;
-        safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), {
-          sub_category: '',
-          subcategory_id: '',
-          subcategory_slug: '',
-        }, { merge: true }), 2000, 'Unlink product subcategory');
       }
     });
     if (prodsChanged) {
@@ -3290,7 +2865,7 @@ export const storeService = {
 
     notifySubCategoriesChanged();
 
-    // Delete from Backend API
+    // Delete from Cloudflare D1 Backend API
     tryApi(`/api/admin/subcategories/${subCategoryId}`, {
       method: 'DELETE',
       headers: getAuthHeaders(adminPassword),
@@ -3300,66 +2875,31 @@ export const storeService = {
       headers: getAuthHeaders(adminPassword),
     }).catch(() => {});
 
-    // Delete from Firestore safely with timeout
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'subcategories', subCategoryId)),
-      2500,
-      'deleteSubCategory'
-    );
-
     return { success: true };
   },
 
-  // 6b. PRODUCT TYPES (Tier 3)
+  // 6b. PRODUCT TYPES (Tier 3 - Cloudflare D1 authoritative)
   async getProductTypes(subcategorySlugOrId?: string, activeOnly: boolean = false): Promise<ProductType[]> {
-    const local = getLocal<ProductType[]>(PRODUCT_TYPES_KEY, INITIAL_PRODUCT_TYPES);
+    let items: ProductType[] = [];
 
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snapshot = await Promise.race([
-          getDocs(collection(db, 'product_types')),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore getProductTypes timeout')), 2500)
-          ),
-        ]);
-        if (snapshot && !snapshot.empty) {
-          const firestoreTypes: ProductType[] = [];
-          snapshot.forEach((docSnap) => {
-            const d = docSnap.data() as ProductType;
-            firestoreTypes.push({
-              ...d,
-              id: String(d.id || docSnap.id),
-            });
-          });
-
-          // Merge with local/initial
-          const existingIds = new Set(firestoreTypes.map((t) => t.id));
-          const merged = [
-            ...firestoreTypes,
-            ...local.filter((l) => !existingIds.has(l.id)),
-          ];
-          merged.sort((a, b) => (a.display_order ?? 999) - (b.display_order ?? 999));
-          setLocal(PRODUCT_TYPES_KEY, merged);
-
-          let result = merged;
-          if (activeOnly) {
-            result = result.filter((t) => t.active !== 0 && t.active !== false && String(t.active) !== '0');
-          }
-          if (subcategorySlugOrId) {
-            const target = subcategorySlugOrId.toLowerCase().trim();
-            result = result.filter((t) =>
-              (t.subcategory_id && t.subcategory_id.toLowerCase() === target) ||
-              (t.subcategory_slug && t.subcategory_slug.toLowerCase() === target)
-            );
-          }
-          return result;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getProductTypes', e);
+    try {
+      const apiRes = await tryApi<{ success: boolean; productTypes?: ProductType[]; product_types?: ProductType[] }>('/api/product-types?all=true', {
+        timeoutMs: 8000,
+      });
+      const fetched = apiRes.data?.productTypes || apiRes.data?.product_types;
+      if (apiRes.success && Array.isArray(fetched) && fetched.length > 0) {
+        items = fetched;
+        setLocal(PRODUCT_TYPES_KEY, items);
       }
+    } catch (e) {
+      console.warn('D1 getProductTypes error:', e);
     }
 
-    let result = local;
+    if (items.length === 0) {
+      items = getLocal<ProductType[]>(PRODUCT_TYPES_KEY, INITIAL_PRODUCT_TYPES);
+    }
+
+    let result = items;
     if (activeOnly) {
       result = result.filter((t) => t.active !== 0 && t.active !== false && String(t.active) !== '0');
     }
@@ -3414,7 +2954,6 @@ export const storeService = {
           p.product_type_id = newType.id;
           p.product_type_slug = newType.slug;
           prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product_type write');
         }
       });
       if (prodsChanged) {
@@ -3431,7 +2970,6 @@ export const storeService = {
           c.product_type_slug = newType.slug;
           c.product_type_name = newType.name;
           childsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'child_categories', c.id), cleanForFirestore(c), { merge: true }), 2000, 'Cascade child_category write');
         }
       });
       if (childsChanged) {
@@ -3451,24 +2989,12 @@ export const storeService = {
     setLocal(PRODUCT_TYPES_KEY, updated);
     notifyProductTypesChanged();
 
-    // 2. Persist to Backend API in background
-    try {
-      fetch('/api/admin/product-types', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(adminPassword ? { 'x-admin-password': adminPassword } : {}),
-        },
-        body: JSON.stringify(newType),
-      }).catch(() => {});
-    } catch {}
-
-    // 3. Persist to Firestore safely in background with timeout
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'product_types', id), cleanForFirestore(newType), { merge: true }),
-      2500,
-      'saveProductType'
-    );
+    // 2. Persist to Cloudflare D1 Backend API
+    tryApi('/api/admin/product-types', {
+      method: 'POST',
+      headers: getAuthHeaders(adminPassword),
+      body: JSON.stringify(newType),
+    }).catch(() => {});
 
     return { success: true, productType: newType };
   },
@@ -3495,11 +3021,6 @@ export const storeService = {
         p.product_type_id = '';
         p.product_type_slug = '';
         prodsChanged = true;
-        safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), {
-          product_type: 'Standard Product',
-          product_type_id: '',
-          product_type_slug: '',
-        }, { merge: true }), 2000, 'Unlink product product_type');
       }
     });
     if (prodsChanged) {
@@ -3509,74 +3030,36 @@ export const storeService = {
 
     notifyProductTypesChanged();
 
-    try {
-      fetch(`/api/admin/product-types/${typeId}`, {
-        method: 'DELETE',
-        headers: {
-          ...(adminPassword ? { 'x-admin-password': adminPassword } : {}),
-        },
-      }).catch(() => {});
-    } catch {}
-
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'product_types', typeId)),
-      2500,
-      'deleteProductType'
-    );
+    tryApi(`/api/admin/product-types/${typeId}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(adminPassword),
+    }).catch(() => {});
 
     return { success: true };
   },
 
-  // 6c. CHILD CATEGORIES (Tier 4)
+  // 6c. CHILD CATEGORIES (Tier 4 - Cloudflare D1 authoritative)
   async getChildCategories(productTypeSlugOrId?: string, activeOnly: boolean = false): Promise<ChildCategory[]> {
-    const local = getLocal<ChildCategory[]>(CHILD_CATEGORIES_KEY, INITIAL_CHILD_CATEGORIES);
+    let items: ChildCategory[] = [];
 
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        const snapshot = await Promise.race([
-          getDocs(collection(db, 'child_categories')),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore getChildCategories timeout')), 2500)
-          ),
-        ]);
-        if (snapshot && !snapshot.empty) {
-          const firestoreChildren: ChildCategory[] = [];
-          snapshot.forEach((docSnap) => {
-            const d = docSnap.data() as ChildCategory;
-            firestoreChildren.push({
-              ...d,
-              id: String(d.id || docSnap.id),
-            });
-          });
-
-          // Merge with local/initial
-          const existingIds = new Set(firestoreChildren.map((c) => c.id));
-          const merged = [
-            ...firestoreChildren,
-            ...local.filter((l) => !existingIds.has(l.id)),
-          ];
-          merged.sort((a, b) => (a.display_order ?? 999) - (b.display_order ?? 999));
-          setLocal(CHILD_CATEGORIES_KEY, merged);
-
-          let result = merged;
-          if (activeOnly) {
-            result = result.filter((c) => c.active !== 0 && c.active !== false && String(c.active) !== '0');
-          }
-          if (productTypeSlugOrId) {
-            const target = productTypeSlugOrId.toLowerCase().trim();
-            result = result.filter((c) =>
-              (c.product_type_id && c.product_type_id.toLowerCase() === target) ||
-              (c.product_type_slug && c.product_type_slug.toLowerCase() === target)
-            );
-          }
-          return result;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getChildCategories', e);
+    try {
+      const apiRes = await tryApi<{ success: boolean; childCategories?: ChildCategory[]; child_categories?: ChildCategory[] }>('/api/child-categories?all=true', {
+        timeoutMs: 8000,
+      });
+      const fetched = apiRes.data?.childCategories || apiRes.data?.child_categories;
+      if (apiRes.success && Array.isArray(fetched) && fetched.length > 0) {
+        items = fetched;
+        setLocal(CHILD_CATEGORIES_KEY, items);
       }
+    } catch (e) {
+      console.warn('D1 getChildCategories error:', e);
     }
 
-    let result = local;
+    if (items.length === 0) {
+      items = getLocal<ChildCategory[]>(CHILD_CATEGORIES_KEY, INITIAL_CHILD_CATEGORIES);
+    }
+
+    let result = items;
     if (activeOnly) {
       result = result.filter((c) => c.active !== 0 && c.active !== false && String(c.active) !== '0');
     }
@@ -3637,7 +3120,6 @@ export const storeService = {
           p.child_category_slug = newChild.slug;
           p.childcategory_slug = newChild.slug;
           prodsChanged = true;
-          safeFirestoreWrite(() => setDoc(doc(db, 'products', String(p.id)), cleanForFirestore(p), { merge: true }), 2000, 'Cascade product child_category write');
         }
       });
       if (prodsChanged) {
@@ -3657,24 +3139,12 @@ export const storeService = {
     setLocal(CHILD_CATEGORIES_KEY, updated);
     notifyChildCategoriesChanged();
 
-    // 2. Persist to Backend API in background
-    try {
-      fetch('/api/admin/child-categories', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(adminPassword ? { 'x-admin-password': adminPassword } : {}),
-        },
-        body: JSON.stringify(newChild),
-      }).catch(() => {});
-    } catch {}
-
-    // 3. Persist to Firestore safely in background with timeout
-    safeFirestoreWrite(
-      () => setDoc(doc(db, 'child_categories', id), cleanForFirestore(newChild), { merge: true }),
-      2500,
-      'saveChildCategory'
-    );
+    // 2. Persist to Cloudflare D1 Backend API
+    tryApi('/api/admin/child-categories', {
+      method: 'POST',
+      headers: getAuthHeaders(adminPassword),
+      body: JSON.stringify(newChild),
+    }).catch(() => {});
 
     return { success: true, childCategory: newChild };
   },
@@ -3685,106 +3155,36 @@ export const storeService = {
     setLocal(CHILD_CATEGORIES_KEY, updated);
     notifyChildCategoriesChanged();
 
-    try {
-      fetch(`/api/admin/child-categories/${childId}`, {
-        method: 'DELETE',
-        headers: {
-          ...(adminPassword ? { 'x-admin-password': adminPassword } : {}),
-        },
-      }).catch(() => {});
-    } catch {}
-
-    safeFirestoreWrite(
-      () => deleteDoc(doc(db, 'child_categories', childId)),
-      2500,
-      'deleteChildCategory'
-    );
+    tryApi(`/api/admin/child-categories/${childId}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(adminPassword),
+    }).catch(() => {});
 
     return { success: true };
   },
 
-  // 7. REVIEWS & RATINGS
+  // 7. REVIEWS & RATINGS (Cloudflare D1 authoritative)
   async getReviews(productId?: string): Promise<Review[]> {
     const local = getLocal<Review[]>(REVIEWS_KEY, INITIAL_REVIEWS);
-    const matchingLocal = productId ? local.filter((r) => r.product_id === productId) : local;
 
-    // Fast-path: return cached reviews instantly (0ms) so Product Details opens without network lag
-    if (matchingLocal.length > 0) {
-      // Refresh in background without blocking the UI
-      if (!isClientQuotaCooldownActive()) {
-        (async () => {
-          try {
-            const q = productId
-              ? query(collection(db, 'reviews'), where('product_id', '==', productId))
-              : query(collection(db, 'reviews'));
-            const snapshot = await getDocs(q);
-            if (!snapshot.empty) {
-              const firestoreRevs: Review[] = [];
-              snapshot.forEach((docSnap) => {
-                const d = docSnap.data() as Review;
-                firestoreRevs.push({ ...d, id: String(d.id || docSnap.id) });
-              });
-              const map = new Map<string, Review>();
-              local.forEach((r) => map.set(r.id, r));
-              firestoreRevs.forEach((r) => map.set(r.id, r));
-              const merged = Array.from(map.values()).sort(
-                (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-              );
-              setLocal(REVIEWS_KEY, merged);
-            }
-          } catch (e) {
-            handleStoreFirestoreError('Background reviews refresh', e);
-          }
-        })();
-      }
-      return matchingLocal;
-    }
-
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        let q = query(collection(db, 'reviews'));
-        if (productId) {
-          q = query(collection(db, 'reviews'), where('product_id', '==', productId));
-        }
-        const snapshot = await getDocs(q);
-        if (!snapshot.empty) {
-          const firestoreRevs: Review[] = [];
-          snapshot.forEach((docSnap) => {
-            const d = docSnap.data() as Review;
-            firestoreRevs.push({ ...d, id: String(d.id || docSnap.id) });
-          });
-          firestoreRevs.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-          
-          // Merge with local to preserve immediate writes
-          const map = new Map<string, Review>();
-          local.forEach((r) => map.set(r.id, r));
-          firestoreRevs.forEach((r) => map.set(r.id, r));
-          const merged = Array.from(map.values()).sort(
-            (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-          );
-          setLocal(REVIEWS_KEY, merged);
-          return productId ? merged.filter((r) => r.product_id === productId) : merged;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getReviews', e);
-      }
-    }
-
-    // Try REST API fallback if available
     try {
       const url = productId ? `/api/reviews?product_id=${encodeURIComponent(productId)}` : '/api/reviews';
-      const apiResult = await tryApi<{ success: boolean; reviews: Review[] }>(url);
+      const apiResult = await tryApi<{ success: boolean; reviews: Review[] }>(url, { timeoutMs: 8000 });
       if (apiResult.success && Array.isArray(apiResult.data?.reviews)) {
-        return apiResult.data.reviews;
+        const d1Reviews = apiResult.data.reviews;
+        if (!productId) {
+          setLocal(REVIEWS_KEY, d1Reviews);
+        } else {
+          const otherLocal = local.filter((r) => r.product_id !== productId);
+          setLocal(REVIEWS_KEY, [...d1Reviews, ...otherLocal]);
+        }
+        return d1Reviews;
       }
     } catch (e) {
-      // ignore
+      console.warn('D1 getReviews fallback notice:', e);
     }
 
-    if (productId) {
-      return local.filter((r) => r.product_id === productId);
-    }
-    return local;
+    return productId ? local.filter((r) => r.product_id === productId) : local;
   },
 
   async addReview(reviewData: {
@@ -3815,30 +3215,27 @@ export const storeService = {
       images: Array.isArray(reviewData.images) && reviewData.images.length > 0 ? reviewData.images : undefined,
     };
 
-    // 1. Optimistically update local storage
+    const apiResult = await tryApi<{ success: boolean; review?: Review; error?: string }>('/api/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newReview),
+      timeoutMs: 10000,
+    });
+
+    if (!apiResult.success || !apiResult.data?.success) {
+      return {
+        success: false,
+        error: apiResult.data?.error || apiResult.error || 'Could not save review to server.',
+        review: null as any,
+      };
+    }
+
+    const confirmedReview = apiResult.data.review || newReview;
     const current = getLocal<Review[]>(REVIEWS_KEY, INITIAL_REVIEWS);
-    const updated = [newReview, ...current];
-    setLocal(REVIEWS_KEY, updated);
+    setLocal(REVIEWS_KEY, [confirmedReview, ...current.filter((r) => r.id !== confirmedReview.id)]);
     notifyReviewsChanged();
 
-    // 2. Persist to Firestore
-    try {
-      await setDoc(doc(db, 'reviews', newReview.id), newReview);
-    } catch (e) {
-      console.warn('Firestore saveReview error:', e);
-    }
-
-    // 3. Sync with backend API if available
-    try {
-      await tryApi('/api/reviews', {
-        method: 'POST',
-        body: JSON.stringify(newReview),
-      });
-    } catch (e) {
-      // non-blocking
-    }
-
-    return { success: true, review: newReview };
+    return { success: true, review: confirmedReview };
   },
 
   getProductRatingStats(productId: string, reviewsList?: Review[]): ProductRatingStats {
@@ -3958,14 +3355,7 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // 1. Persist to Firestore
-    try {
-      await setDoc(doc(db, 'brands', id), cleanForFirestore(newBrand), { merge: true });
-    } catch (e) {
-      console.warn('Firestore saveBrand error:', e);
-    }
-
-    // 2. Cascade update products if Brand name or slug changed
+    // 1. Cascade update products if Brand name or slug changed
     const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
     const existing = current.find((b) => b.id === id);
     const oldName = existing?.name;
@@ -3984,7 +3374,6 @@ export const storeService = {
           p.brand_id = newBrand.id;
           p.brand_slug = newBrand.slug;
           prodsChanged = true;
-          setDoc(doc(db, 'products', String(p.id)), p, { merge: true }).catch(() => {});
         }
       });
       if (prodsChanged) {
@@ -3993,7 +3382,7 @@ export const storeService = {
       }
     }
 
-    // 3. Update local cache
+    // 2. Update local cache
     const idx = current.findIndex((b) => b.id === id || b.slug === slug);
     let updated: Brand[];
     if (idx >= 0) {
@@ -4005,7 +3394,7 @@ export const storeService = {
     setLocal(BRANDS_KEY, updated);
     notifyBrandsChanged();
 
-    // 4. REST API sync
+    // 3. Cloudflare D1 REST API sync
     try {
       await tryApi('/api/admin/brands', {
         method: 'POST',
@@ -4020,13 +3409,6 @@ export const storeService = {
   },
 
   async deleteBrand(brandId: string, adminPassword?: string): Promise<{ success: boolean; affectedProductsCount: number }> {
-    // 1. Delete from Firestore
-    try {
-      await deleteDoc(doc(db, 'brands', brandId));
-    } catch (e) {
-      console.warn('Firestore deleteBrand error:', e);
-    }
-
     const current = getLocal<Brand[]>(BRANDS_KEY, INITIAL_BRANDS);
     const brandToDelete = current.find((b) => b.id === brandId);
     const brandName = brandToDelete?.name?.toLowerCase().trim();
@@ -4036,7 +3418,7 @@ export const storeService = {
     setLocal(BRANDS_KEY, updated);
     notifyBrandsChanged();
 
-    // 2. Re-assign products belonging to this brand to "Other" so product data is never lost or orphaned
+    // 1. Re-assign products belonging to this brand to "Other" so product data is never lost or orphaned
     const prods = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
     let affectedCount = 0;
     let prodsChanged = false;
@@ -4052,11 +3434,6 @@ export const storeService = {
         p.brand_slug = 'other';
         affectedCount++;
         prodsChanged = true;
-        setDoc(doc(db, 'products', String(p.id)), {
-          brand: 'Other',
-          brand_id: 'brand-other',
-          brand_slug: 'other',
-        }, { merge: true }).catch(() => {});
       }
     });
 

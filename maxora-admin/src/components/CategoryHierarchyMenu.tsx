@@ -608,14 +608,10 @@ export const CategoryHierarchyMenu: React.FC<CategoryHierarchyMenuProps> = ({
       onSelectProduct(prod);
     } else {
       const slug = getProductSlug(prod);
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      const fullUrl = `${origin}/product/${slug}`;
+      const fullUrl = `https://maxorabd.com/product/${encodeURIComponent(slug)}`;
 
-      if (typeof window !== 'undefined') {
-        window.history.pushState({ slug, productId: prod.id }, '', `/product/${slug}`);
-      }
       try {
-        window.open(fullUrl, '_blank');
+        window.open(fullUrl, '_blank', 'noopener,noreferrer');
       } catch {
         // iframe fallback
       }

@@ -1,20 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import fs from 'fs';
 import path from 'path';
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, getDocs, getDoc, doc, collection } from 'firebase/firestore';
+import { getWorkerApiBase } from './_workerProxy';
 
 const BASE_URL = 'https://maxorabd.com';
-
-const DEFAULT_FIREBASE_CONFIG = {
-  projectId: 'gen-lang-client-0786093112',
-  appId: '1:69433257808:web:fb4fbbe84e9a5188354655',
-  apiKey: 'AIzaSyCTbIx95MxDltN100CSrPA9e9J-YrdF3Gg',
-  authDomain: 'gen-lang-client-0786093112.firebaseapp.com',
-  firestoreDatabaseId: 'ai-studio-maxorapremiumonl-a712e7fa-09e4-41f4-9cfb-9515c7736ab5',
-  storageBucket: 'gen-lang-client-0786093112.firebasestorage.app',
-  messagingSenderId: '69433257808',
-};
 
 function escapeHtml(unsafe: string): string {
   if (!unsafe) return '';
@@ -184,30 +173,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    // Load products, categories, subcategories from Firestore or local fallback
+    // Load products, categories, subcategories from Cloudflare Worker D1 (with read-only local fallback)
     let products: ProductData[] = [];
     let categories: any[] = [];
     let subcategories: any[] = [];
     let reviewsList: any[] = [];
+    let liveStoreSettings: any = null;
 
     try {
-      let firebaseConfig = DEFAULT_FIREBASE_CONFIG;
       const currentDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
-      const configPaths = [
-        path.join(process.cwd(), 'firebase-applet-config.json'),
-        path.join(currentDir, 'firebase-applet-config.json'),
-        path.join(currentDir, '..', 'firebase-applet-config.json'),
-      ];
-      for (const cp of configPaths) {
-        if (fs.existsSync(cp)) {
-          try {
-            firebaseConfig = { ...DEFAULT_FIREBASE_CONFIG, ...JSON.parse(fs.readFileSync(cp, 'utf8')) };
-            break;
-          } catch {}
-        }
-      }
 
-      // 1. Seed baseline master catalog from maxora_db.json
+      // 1. Seed baseline fallback catalog from maxora_db.json
       const prodMap = new Map<string, ProductData>();
       const catMap = new Map<string, any>();
       const subMap = new Map<string, any>();
@@ -252,52 +228,53 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         } catch {}
       }
 
-      // 2. Query Firestore and overlay with timeout guard
+      // 2. Query authoritative Cloudflare Worker D1 APIs with timeout guard
       try {
-        const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-        const db = firebaseConfig.firestoreDatabaseId
-          ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-          : getFirestore(app);
+        const workerBase = getWorkerApiBase();
+        const fetchJson = async (endpoint: string) => {
+          const r = await fetch(`${workerBase}${endpoint}`, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(3500),
+          });
+          if (!r.ok) return null;
+          const text = await r.text();
+          if (text.trim().startsWith('<')) return null;
+          return JSON.parse(text);
+        };
 
-        const fetchSnapshots = Promise.all([
-          getDocs(collection(db, 'products')),
-          getDocs(collection(db, 'categories')),
-          getDocs(collection(db, 'subcategories')),
+        const [prodsRes, catsRes, subsRes, settingsRes] = await Promise.all([
+          fetchJson('/api/products?limit=200').catch(() => null),
+          fetchJson('/api/categories').catch(() => null),
+          fetchJson('/api/subcategories').catch(() => null),
+          fetchJson('/api/settings').catch(() => null),
         ]);
-        const timeoutPromise = new Promise<null>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore timeout')), 3500)
-        );
 
-        const snapResult = await Promise.race([fetchSnapshots, timeoutPromise]);
-        if (snapResult && Array.isArray(snapResult)) {
-          const [prodsSnap, catsSnap, subsSnap] = snapResult;
-          if (!prodsSnap.empty) {
-            prodMap.clear();
-            prodsSnap.forEach((d) => {
-              const data = d.data() as ProductData;
-              const id = String(data.id || d.id);
-              prodMap.set(id, { ...data, id });
-            });
-          }
-          if (!catsSnap.empty) {
-            catMap.clear();
-            catsSnap.forEach((d) => {
-              const data = d.data();
-              const id = String(data.id || d.id);
-              catMap.set(id, { ...data, id });
-            });
-          }
-          if (!subsSnap.empty) {
-            subMap.clear();
-            subsSnap.forEach((d) => {
-              const data = d.data();
-              const id = String(data.id || d.id);
-              subMap.set(id, { ...data, id });
-            });
-          }
+        if (prodsRes && Array.isArray(prodsRes.products) && prodsRes.products.length > 0) {
+          prodMap.clear();
+          prodsRes.products.forEach((p: any) => {
+            const id = String(p.id || p.slug || '');
+            if (id) prodMap.set(id, { ...p, id });
+          });
+        }
+        if (catsRes && Array.isArray(catsRes.categories) && catsRes.categories.length > 0) {
+          catMap.clear();
+          catsRes.categories.forEach((c: any) => {
+            const id = String(c.id || c.slug || '');
+            if (id) catMap.set(id, { ...c, id });
+          });
+        }
+        if (subsRes && Array.isArray(subsRes.subcategories) && subsRes.subcategories.length > 0) {
+          subMap.clear();
+          subsRes.subcategories.forEach((s: any) => {
+            const id = String(s.id || s.slug || '');
+            if (id) subMap.set(id, { ...s, id });
+          });
+        }
+        if (settingsRes && settingsRes.settings && typeof settingsRes.settings === 'object') {
+          liveStoreSettings = settingsRes.settings;
         }
       } catch (e) {
-        console.warn('Firestore load note in render handler:', e);
+        console.warn('Cloudflare Worker load note in render handler:', e);
       }
 
       // 3. Filter out any deleted products
@@ -323,17 +300,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       categories = Array.from(catMap.values());
       subcategories = Array.from(subMap.values());
 
-      let storeSettings: any = null;
-      for (const dbPath of candidateDbPaths) {
-        try {
-          if (fs.existsSync(dbPath)) {
-            const dbData = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-            if (dbData.settings) {
-              storeSettings = dbData.settings;
-              break;
+      let storeSettings: any = liveStoreSettings;
+      if (!storeSettings) {
+        for (const dbPath of candidateDbPaths) {
+          try {
+            if (fs.existsSync(dbPath)) {
+              const dbData = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+              if (dbData.settings) {
+                storeSettings = dbData.settings;
+                break;
+              }
             }
-          }
-        } catch {}
+          } catch {}
+        }
       }
       let dynamicFav = storeSettings?.favicon_url || storeSettings?.logo_url || '/favicon.ico';
       if (typeof dynamicFav === 'string' && dynamicFav.includes('cloudinary.com')) {
@@ -388,7 +367,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           .replace(/(<div\s+id=["']root["'][^>]*>)/i, `$1${semantic404Body}`);
 
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
         res.statusCode = 404;
         res.end(notFoundHtml);
         return;
@@ -689,9 +668,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
         .replace(/(<div\s+id=["']root["'][^>]*>)/i, `$1${semanticSsrBody}`);
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
       res.statusCode = 200;
       res.end(modifiedHtml);
       return;
@@ -788,7 +765,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
           .replace(/(<div\s+id=["']root["'][^>]*>)/i, `$1${semantic404Body}`);
 
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
         res.statusCode = 404;
         res.end(notFoundHtml);
         return;
@@ -943,9 +920,7 @@ ${JSON.stringify(itemListLd, null, 2)}
         .replace(/(<div\s+id=["']root["'][^>]*>)/i, `$1${semanticCategoryBody}`);
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
       res.statusCode = 200;
       res.end(modifiedHtml);
       return;
@@ -1084,9 +1059,7 @@ ${JSON.stringify(itemListSchema, null, 2)}
         .replace(/(<div\s+id=["']root["'][^>]*>)/i, `$1${semanticHomeBody}`);
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
       res.statusCode = 200;
       res.end(modifiedHtml);
       return;

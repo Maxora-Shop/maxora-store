@@ -1,6 +1,6 @@
-import { storage, db } from '../firebase';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { doc, setDoc } from 'firebase/firestore';
+import { resolveAdminApiBase } from './apiBase';
+
+// Cloudflare R2 image compression and upload helpers
 
 export interface CompressedImageResult {
   blob: Blob;
@@ -162,6 +162,9 @@ export async function uploadProductImageToStorage(
     isGallery?: boolean;
     galleryIndex?: number;
     customName?: string;
+    productName?: string;
+    productSlug?: string;
+    variantLabel?: string;
   }
 ): Promise<string> {
   const cleanId = sanitizePathSegment(productId || `prod-${Date.now().toString(36)}`);
@@ -184,25 +187,29 @@ export async function uploadProductImageToStorage(
     const controller = new AbortController();
     const abortTimeout = setTimeout(() => controller.abort(), 35000);
 
-    const endpoints: string[] = ['/api/upload-image'];
-    const apiUrl = (import.meta as any)?.env?.VITE_API_URL;
-    if (apiUrl && typeof apiUrl === 'string') {
-      const cleanApi = apiUrl.replace(/\/+$/, '');
-      if (cleanApi && !endpoints.includes(`${cleanApi}/api/upload-image`)) {
-        endpoints.push(`${cleanApi}/api/upload-image`);
-      }
+    const endpoints: string[] = [];
+    const resolvedBase = resolveAdminApiBase();
+    if (resolvedBase) {
+      endpoints.push(`${resolvedBase}/api/upload-image`);
+    } else {
+      endpoints.push('/api/upload-image');
     }
 
     for (const endpoint of endpoints) {
       try {
         const resp = await fetch(endpoint, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             data_url: dataUrl,
             filename: cleanFileName,
             product_id: cleanId,
+            product_name: options?.productName || undefined,
+            product_slug: options?.productSlug || undefined,
+            gallery_index: options?.isGallery ? (options.galleryIndex || 1) + 1 : undefined,
+            variant_label: options?.variantLabel || undefined,
           }),
         });
 
@@ -269,41 +276,57 @@ export async function uploadCategoryImageToStorage(
     const controller = new AbortController();
     const abortTimeout = setTimeout(() => controller.abort(), 35000);
 
-    const resp = await fetch('/api/upload-image', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        data_url: dataUrl,
-        filename: cleanFileName,
-        product_id: `category-${cleanId}`,
-      }),
-    });
+    const endpoints: string[] = [];
+    const resolvedBase = resolveAdminApiBase();
+    if (resolvedBase) {
+      endpoints.push(`${resolvedBase}/api/upload-image`);
+    } else {
+      endpoints.push('/api/upload-image');
+    }
+
+    for (const endpoint of endpoints) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            data_url: dataUrl,
+            filename: cleanFileName,
+            product_id: `category-${cleanId}`,
+          }),
+        });
+
+        const status = resp.status;
+        const text = await resp.text();
+        let json: any = {};
+        try {
+          json = JSON.parse(text);
+        } catch {
+          if (text.includes('<!DOCTYPE') || text.includes('<html')) {
+            lastError = `Server returned HTML (HTTP ${status}) instead of JSON for ${endpoint}.`;
+          } else {
+            lastError = `Server returned HTTP ${status}: ${text.slice(0, 150)}`;
+          }
+          continue;
+        }
+
+        if (resp.ok && json.success && json.url && typeof json.url === 'string') {
+          clearTimeout(abortTimeout);
+          let cleanUrl = json.url;
+          if (cleanUrl.includes('localhost:3000')) {
+            cleanUrl = cleanUrl.replace(/^https?:\/\/localhost:3000/i, '');
+          }
+          return cleanUrl;
+        }
+
+        lastError = json.error ? `HTTP ${status}: ${json.error}` : `Category upload failed with HTTP ${status}`;
+      } catch (endpointErr: any) {
+        lastError = endpointErr?.message || 'Network error';
+      }
+    }
     clearTimeout(abortTimeout);
-
-    const status = resp.status;
-    const text = await resp.text();
-    let json: any = {};
-    try {
-      json = JSON.parse(text);
-    } catch {
-      if (text.includes('<!DOCTYPE') || text.includes('<html')) {
-        lastError = `Server returned HTML (HTTP ${status}) instead of JSON for /api/upload-image.`;
-      } else {
-        lastError = `Server returned HTTP ${status}: ${text.slice(0, 150)}`;
-      }
-      throw new Error(lastError);
-    }
-
-    if (resp.ok && json.success && json.url && typeof json.url === 'string') {
-      let cleanUrl = json.url;
-      if (cleanUrl.includes('localhost:3000')) {
-        cleanUrl = cleanUrl.replace(/^https?:\/\/localhost:3000/i, '');
-      }
-      return cleanUrl;
-    }
-
-    lastError = json.error ? `HTTP ${status}: ${json.error}` : `Category upload failed with HTTP ${status}`;
   } catch (serverErr: any) {
     lastError = serverErr?.message || 'Network error';
   }

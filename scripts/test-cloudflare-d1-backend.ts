@@ -1071,10 +1071,10 @@ async function main() {
     assert.ok(actions.has("settings.updated"), "Audit log must capture settings.updated");
   });
 
-  // TEST 12c: Zero-Downtime Pre-0009 Schema Compatibility (Migrations 0001-0008 ONLY)
-  await runTest("12c. Zero-Downtime Legacy D1 Schema Compatibility (Migrations 0001-0008 without 0009)", async () => {
+  // TEST 12c: Zero-Downtime Pre-0009/0010 Schema Compatibility (Migrations 0001-0008 ONLY)
+  await runTest("12c. Zero-Downtime Legacy D1 Schema Compatibility (Migrations 0001-0008 without 0009/0010)", async () => {
     const legacyDb = new LocalD1Database();
-    for (const file of migrationFiles.filter((f) => !f.startsWith("0009_"))) {
+    for (const file of migrationFiles.filter((f) => !f.startsWith("0009_") && !f.startsWith("0010_"))) {
       legacyDb.execSqlFile(path.join(migrationsDir, file));
     }
 
@@ -1150,6 +1150,11 @@ async function main() {
     });
     assert.equal(disable.status, 200, disable.text);
     assert.equal((await callLegacyApi("GET", "/api/admin/session", { cookie: legacyEmpCookie })).status, 401);
+
+    // Pre-0010 DB without reviews table must gracefully return empty list
+    const legacyReviews = await callLegacyApi("GET", "/api/reviews?product_id=any-prod");
+    assert.equal(legacyReviews.status, 200, legacyReviews.text);
+    assert.deepEqual(legacyReviews.json.reviews, []);
   });
 
   // TEST 11: Product Soft Delete & Tombstone Exclusion from Public & Admin
@@ -1278,6 +1283,208 @@ async function main() {
     const payCfg = await callApi("GET", "/api/payment/config");
     assert.equal(payCfg.status, 200);
     assert.ok(payCfg.json.methods[0].name_bn.includes("ক্যাশ অন ডেলিভারি"));
+  });
+
+  // TEST 18: Reviews API, About Us CMS & R2 CEO Upload, UddoktaPay SSRF Guards & Revalidate
+  await runTest("18. Reviews D1 API, About Us CMS & R2 Upload, Payment SSRF Guards & Revalidate", async () => {
+    // Re-login as employee (who lacks settings.manage) to verify RBAC enforcement on new admin routes
+    const empLoginNew = await callApi("POST", "/api/admin/login", {
+      body: { email: "tanvir.ops@maxorabd.com", password: "AdminResetPass#2026" },
+    });
+    assert.equal(empLoginNew.status, 200, empLoginNew.text);
+    const nonSettingsEmpCookie = extractSessionCookie(empLoginNew.headers);
+
+    // 1. Reviews API: reject invalid rating, store Bengali review, read back
+    const badReview = await callApi("POST", "/api/reviews", {
+      body: { product_id: "prod-rev-1", user_name: "রহিম", rating: 7, comment: "অসাধারণ!" },
+    });
+    assert.equal(badReview.status, 400, "Rating outside 1-5 must be rejected");
+
+    const addReviewRes = await callApi("POST", "/api/reviews", {
+      body: {
+        product_id: "prod-rev-1",
+        user_name: "মোঃ করিম উদ্দিন",
+        rating: 5,
+        comment: "খুবই ভালো মানের পণ্য এবং দ্রুত ডেলিভারি পেয়েছি।",
+        verified_purchase: true,
+      },
+    });
+    assert.equal(addReviewRes.status, 201, addReviewRes.text);
+    assert.equal(addReviewRes.json.review.user_name, "মোঃ করিম উদ্দিন");
+
+    const listReviewsRes = await callApi("GET", "/api/reviews?product_id=prod-rev-1");
+    assert.equal(listReviewsRes.status, 200, listReviewsRes.text);
+    assert.equal(listReviewsRes.json.reviews.length, 1);
+    assert.equal(listReviewsRes.json.reviews[0].comment, "খুবই ভালো মানের পণ্য এবং দ্রুত ডেলিভারি পেয়েছি।");
+
+    // 2. About Us CMS: public read, auth/RBAC enforcement on write, save & audit log
+    const aboutBefore = await callApi("GET", "/api/about");
+    assert.equal(aboutBefore.status, 200);
+    assert.equal(aboutBefore.json.data, null);
+
+    assert.equal(
+      (await callApi("PUT", "/api/admin/about", { body: { title: "Unauth" } })).status,
+      401,
+      "Unauthenticated PUT /api/admin/about must return 401"
+    );
+    assert.equal(
+      (await callApi("PUT", "/api/admin/about", { cookie: nonSettingsEmpCookie, body: { title: "No Perm" } })).status,
+      403,
+      "Employee without settings.manage must get 403 on PUT /api/admin/about"
+    );
+
+    const saveAbout = await callApi("PUT", "/api/admin/about", {
+      cookie: mainAdminCookie,
+      body: {
+        title: "আমাদের সম্পর্কে - ম্যাক্সোরা শপ বিডি",
+        subtitle: "সারা বাংলাদেশে বিশ্বস্ত অনলাইন শপিং",
+        ceo_name: "Lutas Biswas",
+        contact_info: { phone: "01635451746", email: "support@maxorabd.com" },
+      },
+    });
+    assert.equal(saveAbout.status, 200, saveAbout.text);
+    assert.equal(saveAbout.json.data.title, "আমাদের সম্পর্কে - ম্যাক্সোরা শপ বিডি");
+
+    const aboutAfter = await callApi("GET", "/api/about");
+    assert.equal(aboutAfter.status, 200);
+    assert.equal(aboutAfter.json.data.title, "আমাদের সম্পর্কে - ম্যাক্সোরা শপ বিডি");
+
+    const auditAfterAbout = await callApi("GET", "/api/admin/audit-logs", { cookie: mainAdminCookie });
+    assert.ok(
+      (auditAfterAbout.json.logs || []).some((l: any) => l.action === "about.updated"),
+      "Audit log must record about.updated"
+    );
+
+    // 3. CEO R2 Image Upload
+    const tinyPngBase64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    assert.equal(
+      (await callApi("POST", "/api/admin/about/upload-ceo", {
+        cookie: nonSettingsEmpCookie,
+        body: { data_url: tinyPngBase64, filename: "ceo.png" },
+      })).status,
+      403,
+      "Employee without settings.manage must get 403 on CEO upload"
+    );
+
+    const ceoUpload = await callApi("POST", "/api/admin/about/upload-ceo", {
+      cookie: mainAdminCookie,
+      body: { data_url: tinyPngBase64, filename: "ceo-photo.png" },
+    });
+    assert.equal(ceoUpload.status, 201, ceoUpload.text);
+    assert.ok(ceoUpload.json.url.startsWith("/api/product-image/"));
+    const serveCeo = await callApi("GET", ceoUpload.json.url);
+    assert.equal(serveCeo.status, 200);
+    assert.equal(serveCeo.headers.get("content-type"), "image/png");
+
+    // 4. Payment endpoints & SSRF URL guards
+    assert.equal(
+      (await callApi("POST", "/api/admin/payment/test-connection", {
+        cookie: nonSettingsEmpCookie,
+        body: { api_key: "key", base_url: "https://sandbox.uddoktapay.com/api/checkout-v2" },
+      })).status,
+      403,
+      "Employee without settings.manage must get 403 on payment test-connection"
+    );
+
+    const ssrfLoopback = await callApi("POST", "/api/admin/payment/test-connection", {
+      cookie: mainAdminCookie,
+      body: { api_key: "key", base_url: "https://127.0.0.1/api/checkout-v2" },
+    });
+    assert.equal(ssrfLoopback.status, 400, "SSRF loopback URL must be blocked with 400");
+
+    const ssrfHttp = await callApi("POST", "/api/admin/payment/test-connection", {
+      cookie: mainAdminCookie,
+      body: { api_key: "key", base_url: "http://pay.uddoktapay.com/api/checkout-v2" },
+    });
+    assert.equal(ssrfHttp.status, 400, "Insecure non-HTTPS gateway URL must be rejected with 400");
+
+    const initMissingOrder = await callApi("POST", "/api/payment/uddoktapay/initiate", {
+      body: { order_id: "non-existent-order" },
+    });
+    assert.equal(initMissingOrder.status, 404, "Initiating payment for non-existent order must return 404");
+
+    const initDisabledGateway = await callApi("POST", "/api/payment/uddoktapay/initiate", {
+      body: { order_id: "ord-bn-001" },
+    });
+    assert.equal(initDisabledGateway.status, 503, "Disabled UddoktaPay gateway must return 503");
+
+    // 5. Revalidate endpoint
+    assert.equal((await callApi("POST", "/api/revalidate")).status, 401);
+    const vBeforeReval = (await callApi("GET", "/api/catalog/version")).json.version;
+    const revalRes = await callApi("POST", "/api/revalidate", { cookie: mainAdminCookie });
+    assert.equal(revalRes.status, 200, revalRes.text);
+    const vAfterReval = (await callApi("GET", "/api/catalog/version")).json.version;
+    assert.ok(vAfterReval > vBeforeReval, "POST /api/revalidate must bump catalog_meta version");
+  });
+
+  // TEST 19: Branded Product-Name Image URLs (https://maxorabd.com/<product-name>.<ext>)
+  await runTest("19. Branded Product-Name Image URLs (https://maxorabd.com/<product-slug>.<ext>)", async () => {
+    const tinyPngBase64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    // 1. Main product image upload with product_name -> https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml.png
+    const mainUpload = await callApi("POST", "/api/upload-image", {
+      cookie: mainAdminCookie,
+      body: {
+        data_url: tinyPngBase64,
+        product_id: "prod-himalaya-1",
+        product_name: "Himalaya Anti-Hair Fall Shampoo 375ml",
+      },
+    });
+    assert.equal(mainUpload.status, 201, mainUpload.text);
+    assert.equal(mainUpload.json.url, "https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml.png");
+    assert.equal(mainUpload.json.key, "himalaya-anti-hair-fall-shampoo-375ml.png");
+
+    // 2. Serve branded URL directly from Worker root route
+    const serveDirect = await callApi("GET", "/himalaya-anti-hair-fall-shampoo-375ml.png");
+    assert.equal(serveDirect.status, 200);
+    assert.equal(serveDirect.headers.get("content-type"), "image/png");
+    assert.ok(serveDirect.headers.get("cache-control")?.includes("immutable"));
+
+    // 3. Gallery image (index 2) -> https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml-2.png
+    const galleryUpload = await callApi("POST", "/api/upload-image", {
+      cookie: mainAdminCookie,
+      body: {
+        data_url: tinyPngBase64,
+        product_id: "prod-himalaya-1",
+        product_name: "Himalaya Anti-Hair Fall Shampoo 375ml",
+        gallery_index: 2,
+      },
+    });
+    assert.equal(galleryUpload.status, 201, galleryUpload.text);
+    assert.equal(galleryUpload.json.url, "https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml-2.png");
+
+    // 4. Color variant image -> https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml-matte-black.png
+    const colorUpload = await callApi("POST", "/api/upload-image", {
+      cookie: mainAdminCookie,
+      body: {
+        data_url: tinyPngBase64,
+        product_id: "prod-himalaya-1",
+        product_name: "Himalaya Anti-Hair Fall Shampoo 375ml",
+        variant_label: "Matte Black",
+      },
+    });
+    assert.equal(colorUpload.status, 201, colorUpload.text);
+    assert.equal(colorUpload.json.url, "https://maxorabd.com/himalaya-anti-hair-fall-shampoo-375ml-matte-black.png");
+
+    // 5. Duplicate main upload appends 4-char cache-busting suffix instead of colliding
+    const dupUpload = await callApi("POST", "/api/upload-image", {
+      cookie: mainAdminCookie,
+      body: {
+        data_url: tinyPngBase64,
+        product_id: "prod-himalaya-1",
+        product_name: "Himalaya Anti-Hair Fall Shampoo 375ml",
+      },
+    });
+    assert.equal(dupUpload.status, 201, dupUpload.text);
+    assert.match(
+      dupUpload.json.url,
+      /^https:\/\/maxorabd\.com\/himalaya-anti-hair-fall-shampoo-375ml-[a-f0-9]{4}\.png$/
+    );
+
+    // 6. Existing D1 product (slug: maxora-premium-smart-watch-bn) dynamically serves its R2 image at /<slug>.png
+    const dynamicSlugServe = await callApi("GET", "/maxora-premium-smart-watch-bn.png");
+    assert.equal(dynamicSlugServe.status, 200);
+    assert.equal(dynamicSlugServe.headers.get("content-type"), "image/png");
   });
 
   // TEST 15: Database Write Failure Handling (NEVER fake success!)

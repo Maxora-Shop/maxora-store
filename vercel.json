@@ -4,7 +4,7 @@
   "cleanUrls": false,
   "functions": {
     "api/*.ts": {
-      "includeFiles": "{maxora_db.json,firebase-applet-config.json,dist/index.html,index.html}"
+      "includeFiles": "{maxora_db.json,dist/index.html,index.html}"
     }
   },
   "rewrites": [
@@ -83,6 +83,10 @@
     {
       "source": "/",
       "destination": "/api/render?type=home"
+    },
+    {
+      "source": "/:slug([a-zA-Z0-9][a-zA-Z0-9_-]*\\.(?:webp|jpg|jpeg|png|gif|avif|svg))",
+      "destination": "/api/product-image?id=:slug"
     },
     {
       "source": "/(.*)",

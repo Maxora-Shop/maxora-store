@@ -310,10 +310,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       return;
     }
 
-    // Default: if no onOpenProduct handler (e.g. admin panel), open product in new window/tab
+    // Default: open product on live storefront domain
     const slug = prod ? getProductSlug(prod) : ((item as any).slug || generateSlug(item.product_name));
     if (slug && typeof window !== 'undefined') {
-      window.open(`/product/${slug}`, '_blank', 'noopener,noreferrer');
+      window.open(`https://maxorabd.com/product/${encodeURIComponent(slug)}`, '_blank', 'noopener,noreferrer');
     }
   };
 

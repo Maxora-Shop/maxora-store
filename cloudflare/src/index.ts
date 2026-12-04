@@ -35,6 +35,7 @@ interface R2PutOptions {
 
 interface R2Bucket {
   get(key: string): Promise<R2ObjectBody | null>;
+  head?(key: string): Promise<unknown | null>;
   put(
     key: string,
     value: ArrayBuffer | Uint8Array | string | ReadableStream,
@@ -280,6 +281,65 @@ function json(
   return new Response(JSON.stringify(data), { status, headers });
 }
 
+function publicJson(
+  data: unknown,
+  status = 200,
+  origin: string | null = null,
+  env?: Env,
+  cacheControl = "public, max-age=30, s-maxage=120, stale-while-revalidate=600"
+): Response {
+  const res = json(data, status, origin, env);
+  if (status === 200) {
+    res.headers.set("Cache-Control", cacheControl);
+  }
+  return res;
+}
+
+const EDGE_CACHEABLE_PUBLIC_PATHS = new Set([
+  "/api/products",
+  "/api/categories",
+  "/api/subcategories",
+  "/api/brands",
+  "/api/product-types",
+  "/api/child-categories",
+  "/api/settings",
+  "/api/reviews",
+  "/api/about",
+  "/api/catalog/version",
+  "/api/sitemap",
+  "/api/google-shopping-feed"
+]);
+
+function isEdgeCacheableRequest(request: Request, url: URL): boolean {
+  if (request.method !== "GET") return false;
+  if (request.headers.get("Authorization")) return false;
+  const cc = (request.headers.get("Cache-Control") || "").toLowerCase();
+  if (cc.includes("no-cache") || cc.includes("no-store")) return false;
+
+  if (EDGE_CACHEABLE_PUBLIC_PATHS.has(url.pathname)) return true;
+  if (/^\/api\/products\/[^/]+$/.test(url.pathname)) return true;
+  if (/^\/api\/(?:product-image|media)\/.+$/.test(url.pathname)) return true;
+  if (/^\/[a-z0-9][a-z0-9_-]{0,120}\.(?:webp|jpe?g|png|gif|avif|svg)$/i.test(url.pathname)) return true;
+  return false;
+}
+
+function buildEdgeCacheKey(request: Request, origin: string | null): Request {
+  const u = new URL(request.url);
+  if (origin) {
+    u.searchParams.set("__cors_origin", origin);
+  }
+  return new Request(u.toString(), { method: "GET" });
+}
+
+function getDefaultEdgeCache(): Cache | null {
+  try {
+    const c = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+    return c || null;
+  } catch {
+    return null;
+  }
+}
+
 function assertBatchSucceeded(results: D1Result<unknown>[]): void {
   if (!Array.isArray(results) || results.length === 0) {
     throw new Error("D1_BATCH_EMPTY_RESULT");
@@ -306,6 +366,28 @@ function isSafePublicImageUrl(value: unknown): value is string {
   } catch {
     return false;
   }
+}
+
+function slugifyMediaName(input: string, maxLen = 80): string {
+  return String(input || "")
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/['’"`]+/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLen)
+    .replace(/-+$/g, "");
+}
+
+async function serveR2Object(object: R2ObjectBody): Promise<Response> {
+  const headers = new Headers({
+    "Content-Type": object.httpMetadata?.contentType || "application/octet-stream",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff"
+  });
+  if (object.httpEtag) headers.set("ETag", object.httpEtag);
+  const buffer = await object.arrayBuffer();
+  return new Response(buffer, { status: 200, headers });
 }
 
 function sanitizePublicImages(value: unknown): string[] {
@@ -504,8 +586,10 @@ function adminSessionCookieName(env: Env): string {
 }
 
 function serializeAdminSessionCookie(env: Env, token: string, maxAge: number): string {
-  const secure = env.APP_ENV === "local" ? "" : "; Secure";
-  return `${adminSessionCookieName(env)}=${token}; Path=/${secure}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+  if (env.APP_ENV === "local") {
+    return `${adminSessionCookieName(env)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+  }
+  return `${adminSessionCookieName(env)}=${token}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=${maxAge}`;
 }
 
 function getCookieValue(request: Request, name: string): string | null {
@@ -862,7 +946,11 @@ function resolveAuthoritativeUnitPrice(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx?: { waitUntil?: (promise: Promise<unknown>) => void }
+  ): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin");
 
@@ -888,6 +976,39 @@ export default {
       return json({ error: "Origin not allowed" }, 403, null, env);
     }
 
+    // Free-Tier Edge Cache Layer: serves repeat public GET & R2 media requests with 0 D1 reads
+    const canEdgeCache = isEdgeCacheableRequest(request, url);
+    const edgeCache = canEdgeCache ? getDefaultEdgeCache() : null;
+    const edgeCacheKey = edgeCache ? buildEdgeCacheKey(request, origin) : null;
+
+    if (edgeCache && edgeCacheKey) {
+      try {
+        const cached = await edgeCache.match(edgeCacheKey);
+        if (cached) {
+          const hit = new Response(cached.body, cached);
+          hit.headers.set("X-Maxora-Cache", "HIT");
+          return hit;
+        }
+      } catch {
+        // Non-blocking fallback to D1/R2
+      }
+    }
+
+    const finalizeResponse = (res: Response): Response => {
+      if (edgeCache && edgeCacheKey && res.status === 200) {
+        const cc = (res.headers.get("Cache-Control") || "").toLowerCase();
+        if (cc.includes("public") && !cc.includes("no-store")) {
+          const toCache = res.clone();
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(edgeCache.put(edgeCacheKey, toCache).catch(() => {}));
+          } else {
+            edgeCache.put(edgeCacheKey, toCache).catch(() => {});
+          }
+        }
+      }
+      return res;
+    };
+
     if (url.pathname === "/health" && request.method === "GET") {
       return json({
         ok: true,
@@ -912,14 +1033,85 @@ export default {
       if (!object) {
         return json({ error: "Media not found" }, 404, origin, env);
       }
-      const headers = new Headers({
-        "Content-Type": object.httpMetadata?.contentType || "application/octet-stream",
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff"
-      });
-      if (object.httpEtag) headers.set("ETag", object.httpEtag);
-      const buffer = await object.arrayBuffer();
-      return new Response(buffer, { status: 200, headers });
+      return finalizeResponse(await serveR2Object(object));
+    }
+
+    // Serve branded root-level product image URLs: https://maxorabd.com/<product-name-slug>.<ext>
+    const brandedMediaMatch = url.pathname.match(
+      /^\/([a-z0-9][a-z0-9_-]{0,120}\.(?:webp|png|jpe?g|gif|svg|avif|ico))$/i
+    );
+    if (request.method === "GET" && brandedMediaMatch) {
+      const requestedFile = brandedMediaMatch[1];
+      if (!requestedFile || requestedFile.includes("..")) {
+        return json({ error: "Invalid image path" }, 400, origin, env);
+      }
+
+      // 1. Direct lookup in Cloudflare R2 bucket by exact branded filename
+      if (env.MEDIA_BUCKET) {
+        const directObj = await env.MEDIA_BUCKET.get(requestedFile);
+        if (directObj) {
+          return finalizeResponse(await serveR2Object(directObj));
+        }
+      }
+
+      // 2. Fallback: resolve product slug (or <slug>-<galleryIndex>) from D1 so existing products work immediately
+      if (env.DB) {
+        const withoutExt = requestedFile.replace(/\.[^.]+$/, "");
+        const gallerySuffixMatch = withoutExt.match(/^(.+)-([2-9]|[1-9][0-9])$/);
+        const candidateSlugs = gallerySuffixMatch
+          ? [withoutExt, gallerySuffixMatch[1]]
+          : [withoutExt];
+
+        for (const candidateSlug of candidateSlugs) {
+          const isGalleryLookup = Boolean(gallerySuffixMatch && candidateSlug === gallerySuffixMatch[1]);
+          const galleryIndex = isGalleryLookup ? Math.max(0, Number(gallerySuffixMatch![2]) - 1) : 0;
+
+          const row = await env.DB.prepare(
+            `SELECT p.id, p.active, p.stock, p.updated_at, p.data_json
+             FROM products p
+             LEFT JOIN deleted_products d ON d.product_id = p.id
+             WHERE (LOWER(p.slug) = LOWER(?) OR LOWER(p.id) = LOWER(?))
+               AND p.active = 1
+               AND d.product_id IS NULL
+             LIMIT 1`
+          ).bind(candidateSlug, candidateSlug).first<ProductRow>();
+
+          if (!row) continue;
+
+          const prod = publicProduct(row);
+          const imgs = Array.isArray(prod.images) ? prod.images as string[] : [];
+          const picked = (imgs[galleryIndex] || (galleryIndex === 0 ? String(prod.image_url || "") : "")).trim();
+          if (!picked) continue;
+
+          // If the product image is stored in R2 via /api/product-image/<key>, stream it directly
+          const apiKeyMatch = picked.match(/\/api\/(?:product-image|media)\/(.+)$/);
+          if (apiKeyMatch && env.MEDIA_BUCKET) {
+            const r2Key = decodeURIComponent(apiKeyMatch[1]).replace(/^\/+/, "");
+            if (r2Key && !r2Key.includes("..")) {
+              const r2Obj = await env.MEDIA_BUCKET.get(r2Key);
+              if (r2Obj) return finalizeResponse(await serveR2Object(r2Obj));
+            }
+          }
+
+          // If it's a safe external HTTPS image URL (and not pointing back to itself), redirect cleanly
+          if (picked.startsWith("https://")) {
+            try {
+              const targetUrl = new URL(picked);
+              if (targetUrl.pathname !== url.pathname) {
+                return new Response(null, {
+                  status: 302,
+                  headers: {
+                    Location: picked,
+                    "Cache-Control": "public, max-age=3600"
+                  }
+                });
+              }
+            } catch {}
+          }
+        }
+      }
+
+      return json({ error: "Image not found" }, 404, origin, env);
     }
 
     if (!env.DB) {
@@ -1880,11 +2072,11 @@ export default {
           return json({ success: false, error: "Method not allowed" }, 405, origin, env);
         }
         const allSettings = await loadAllSettings(env.DB);
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           settings: filterPublicSettings(allSettings)
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=60, s-maxage=120, stale-while-revalidate=600"));
       }
 
       if (url.pathname === "/api/admin/settings") {
@@ -2019,6 +2211,188 @@ export default {
         }, 200, origin, env);
       }
 
+      // Helper to validate external payment gateway URLs (HTTPS only, blocks loopback/private/metadata IPs)
+      const isSafeExternalGatewayUrl = (rawUrl: string): boolean => {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== "https:") return false;
+          const host = parsed.hostname.toLowerCase();
+          if (
+            host === "localhost" ||
+            host === "127.0.0.1" ||
+            host === "::1" ||
+            host === "0.0.0.0" ||
+            host === "169.254.169.254" ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            /^10\./.test(host) ||
+            /^192\.168\./.test(host) ||
+            /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+            /^169\.254\./.test(host)
+          ) {
+            return false;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      if (request.method === "POST" && url.pathname === "/api/payment/uddoktapay/initiate") {
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+        }
+
+        const orderIdOrNo = String(body.order_id || body.order_number || "").trim();
+        if (!orderIdOrNo || orderIdOrNo.length > 128) {
+          return json({ success: false, error: "Valid order_id is required" }, 400, origin, env);
+        }
+
+        const orderRow = await env.DB.prepare(
+          `SELECT id, order_number, customer_name, customer_phone, email, total, payment_status
+           FROM orders WHERE id = ? OR order_number = ? LIMIT 1`
+        ).bind(orderIdOrNo, orderIdOrNo).first<{
+          id: string;
+          order_number: string;
+          customer_name: string;
+          customer_phone: string;
+          email: string | null;
+          total: number;
+          payment_status: string | null;
+        }>();
+
+        if (!orderRow) {
+          return json({ success: false, error: "Order not found" }, 404, origin, env);
+        }
+
+        const allSettings = await loadAllSettings(env.DB);
+        const apiKey = String(env.UDDOKTAPAY_API_KEY || allSettings.uddoktapay_api_key || "").trim();
+        const apiUrl = String(
+          env.UDDOKTAPAY_API_URL ||
+          allSettings.uddoktapay_api_url ||
+          "https://pay.maxorabd.com/api/checkout-v2"
+        ).trim();
+
+        if (allSettings.uddoktapay_enabled !== true || !apiKey) {
+          return json({
+            success: false,
+            error: "Online payment is currently unavailable. Please use Cash on Delivery."
+          }, 503, origin, env);
+        }
+
+        if (!isSafeExternalGatewayUrl(apiUrl)) {
+          return json({
+            success: false,
+            error: "Invalid payment gateway URL configuration"
+          }, 500, origin, env);
+        }
+
+        const publicBase = (env.PUBLIC_BASE_URL || "https://maxorabd.com").replace(/\/+$/, "");
+        const gatewayPayload = {
+          full_name: orderRow.customer_name || String(body.customer_name || "Customer"),
+          email: orderRow.email || String(body.email || "customer@maxorabd.com"),
+          amount: String(Math.max(1, Number(orderRow.total || 0))),
+          metadata: {
+            order_id: orderRow.id,
+            order_number: orderRow.order_number,
+            phone: orderRow.customer_phone || ""
+          },
+          redirect_url: `${publicBase}/?payment=success&order=${encodeURIComponent(orderRow.order_number)}`,
+          cancel_url: `${publicBase}/?payment=cancelled&order=${encodeURIComponent(orderRow.order_number)}`,
+          return_type: "GET"
+        };
+
+        try {
+          const gwRes = await fetch(apiUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "RT-UDDOKTAPAY-API-KEY": apiKey
+            },
+            body: JSON.stringify(gatewayPayload)
+          });
+          const gwData = await gwRes.json().catch(() => ({})) as Record<string, unknown>;
+          const paymentUrl = typeof gwData.payment_url === "string" ? gwData.payment_url : "";
+          if (!gwRes.ok || !paymentUrl || !isSafeExternalGatewayUrl(paymentUrl)) {
+            return json({
+              success: false,
+              error: typeof gwData.message === "string"
+                ? gwData.message
+                : "Payment gateway did not return a valid checkout URL"
+            }, 502, origin, env);
+          }
+
+          return json({
+            success: true,
+            payment_url: paymentUrl,
+            order_id: orderRow.id,
+            order_number: orderRow.order_number
+          }, 200, origin, env);
+        } catch {
+          return json({
+            success: false,
+            error: "Could not reach payment gateway. Please try Cash on Delivery."
+          }, 502, origin, env);
+        }
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/admin/payment/test-connection") {
+        if (!origin || !isAllowedOrigin(origin, env)) {
+          return json({ success: false, error: "Valid Origin required" }, 403, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "settings.manage");
+        if (!auth.ok) {
+          return json({ success: false, error: auth.error }, auth.status, origin, env);
+        }
+
+        let body: Record<string, unknown> = {};
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+
+        const allSettings = await loadAllSettings(env.DB);
+        const apiKey = String(
+          body.apiKey || body.api_key || env.UDDOKTAPAY_API_KEY || allSettings.uddoktapay_api_key || ""
+        ).trim();
+        const apiUrl = String(
+          body.apiUrl || body.api_url || body.base_url || env.UDDOKTAPAY_API_URL || allSettings.uddoktapay_api_url || "https://pay.maxorabd.com/api/checkout-v2"
+        ).trim();
+
+        if (!apiKey) {
+          return json({ success: false, error: "UddoktaPay API key is not configured" }, 400, origin, env);
+        }
+        if (!isSafeExternalGatewayUrl(apiUrl)) {
+          return json({ success: false, error: "Gateway URL must be a valid public HTTPS endpoint" }, 400, origin, env);
+        }
+
+        try {
+          const probe = await fetch(apiUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "RT-UDDOKTAPAY-API-KEY": apiKey
+            },
+            body: JSON.stringify({})
+          });
+          if (probe.status === 401 || probe.status === 403) {
+            return json({ success: false, error: "Invalid UddoktaPay API key" }, 400, origin, env);
+          }
+          return json({
+            success: true,
+            message: `Gateway reachable (${new URL(apiUrl).hostname}, HTTP ${probe.status})`
+          }, 200, origin, env);
+        } catch {
+          return json({ success: false, error: "Could not connect to UddoktaPay gateway URL" }, 502, origin, env);
+        }
+      }
+
       // =========================================================================
       // 5. CLOUDFLARE R2 IMAGE UPLOAD
       // =========================================================================
@@ -2058,6 +2432,10 @@ export default {
           "image/svg+xml": "svg"
         };
 
+        let productNameSlug = "";
+        let galleryIndex = 0;
+        let variantLabel = "";
+
         if (contentTypeHeader.includes("application/json")) {
           let body: Record<string, unknown>;
           try {
@@ -2080,12 +2458,58 @@ export default {
           if (typeof body.product_id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(body.product_id)) {
             prefix = body.product_id;
           }
+          const rawNameOrSlug = String(body.product_slug || body.product_name || "").trim();
+          if (rawNameOrSlug) {
+            productNameSlug = slugifyMediaName(rawNameOrSlug, 80) || slugifyMediaName(prefix, 64);
+          }
+          const parsedGalleryIdx = Number(body.gallery_index);
+          if (Number.isInteger(parsedGalleryIdx) && parsedGalleryIdx >= 2 && parsedGalleryIdx <= 99) {
+            galleryIndex = parsedGalleryIdx;
+          }
+          if (typeof body.variant_label === "string" && body.variant_label.trim()) {
+            variantLabel = slugifyMediaName(body.variant_label, 24);
+          }
         } else {
           return json({ success: false, error: "Content-Type application/json with data_url required" }, 400, origin, env);
         }
 
         if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) {
           return json({ success: false, error: "Image size must be between 1 byte and 5MB" }, 400, origin, env);
+        }
+
+        const publicBase = (env.PUBLIC_BASE_URL || "https://maxorabd.com").replace(/\/+$/, "");
+
+        if (productNameSlug) {
+          const baseName = variantLabel
+            ? `${productNameSlug}-${variantLabel}`
+            : galleryIndex >= 2
+              ? `${productNameSlug}-${galleryIndex}`
+              : productNameSlug;
+          let objectKey = `${baseName}.${ext}`;
+
+          // Avoid cache collision if an image with the exact branded filename already exists in R2
+          const existing = env.MEDIA_BUCKET.head
+            ? await env.MEDIA_BUCKET.head(objectKey)
+            : await env.MEDIA_BUCKET.get(objectKey);
+          if (existing) {
+            objectKey = `${baseName}-${crypto.randomUUID().slice(0, 4)}.${ext}`;
+          }
+
+          await env.MEDIA_BUCKET.put(objectKey, bytes, {
+            httpMetadata: {
+              contentType: mimeType,
+              cacheControl: "public, max-age=31536000, immutable"
+            }
+          });
+
+          return json({
+            success: true,
+            id: objectKey,
+            key: objectKey,
+            url: `${publicBase}/${objectKey}`,
+            relative_url: `/${objectKey}`,
+            api_url: `/api/product-image/${encodeURIComponent(objectKey)}`
+          }, 201, origin, env);
         }
 
         const objectKey = `${prefix}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
@@ -2131,7 +2555,7 @@ export default {
         const rows = result.results || [];
         const hasMore = rows.length > limit;
 
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           products: rows.slice(0, limit).map(publicProduct),
@@ -2141,7 +2565,7 @@ export default {
             hasMore,
             nextOffset: hasMore ? offset + limit : null
           }
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=30, s-maxage=120, stale-while-revalidate=600"));
       }
 
       const productMatch = url.pathname.match(/^\/api\/products\/([^/]+)$/);
@@ -2160,7 +2584,13 @@ export default {
 
         if (!row) return json({ success: false, error: "Product not found" }, 404, origin, env);
 
-        return json({ success: true, source: "d1", product: publicProduct(row) }, 200, origin, env);
+        return finalizeResponse(publicJson(
+          { success: true, source: "d1", product: publicProduct(row) },
+          200,
+          origin,
+          env,
+          "public, max-age=60, s-maxage=180, stale-while-revalidate=600"
+        ));
       }
 
       if (request.method === "GET" && url.pathname === "/api/catalog/version") {
@@ -2168,11 +2598,11 @@ export default {
           "SELECT version, updated_at FROM catalog_meta WHERE id = 'catalog'"
         ).first<{ version: number; updated_at: string }>();
 
-        return json({
+        return finalizeResponse(publicJson({
           source: "d1",
           version: meta?.version ?? 1,
           updated_at: meta?.updated_at ?? null
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=30, s-maxage=45, stale-while-revalidate=120"));
       }
 
       if (request.method === "GET" && url.pathname === "/api/google-shopping-feed") {
@@ -2218,13 +2648,13 @@ export default {
 
         const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">\n<channel>\n  <title>Maxora Shop BD Product Feed</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>Google Merchant Center Product Feed for Maxora Shop BD</description>\n${itemsXml}\n</channel>\n</rss>`;
 
-        return new Response(xml, {
+        return finalizeResponse(new Response(xml, {
           status: 200,
           headers: {
             "Content-Type": "application/xml; charset=utf-8",
-            "Cache-Control": "public, max-age=300"
+            "Cache-Control": "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
           }
-        });
+        }));
       }
 
       if (request.method === "GET" && url.pathname === "/api/sitemap") {
@@ -2248,13 +2678,13 @@ export default {
         ];
 
         const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>`;
-        return new Response(xml, {
+        return finalizeResponse(new Response(xml, {
           status: 200,
           headers: {
             "Content-Type": "application/xml; charset=utf-8",
-            "Cache-Control": "public, max-age=300"
+            "Cache-Control": "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
           }
-        });
+        }));
       }
 
       // =========================================================================
@@ -3017,22 +3447,26 @@ export default {
         const auth = await requireAdminPermission(request, env, "dashboard.read");
         if (!auth.ok) return json({ success: false, error: auth.error }, auth.status, origin, env);
 
-        const today = new Date().toISOString().slice(0, 10);
+        // Use Bangladesh Standard Time (UTC+6) so Today's / Monthly sales match Dhaka calendar days
+        const BST_OFFSET_MS = 6 * 60 * 60 * 1000;
+        const bstNow = new Date(Date.now() + BST_OFFSET_MS);
+        const today = bstNow.toISOString().slice(0, 10);
         const month = today.slice(0, 7);
+        const fourteenDaysAgoDate = new Date(bstNow.getTime() - 13 * 86400000).toISOString().slice(0, 10);
 
         const totalsRow = await env.DB.prepare(`
           SELECT
             (SELECT COALESCE(SUM(total), 0) FROM orders
-              WHERE substr(created_at, 1, 10) = ?
+              WHERE substr(COALESCE(datetime(created_at, '+6 hours'), created_at), 1, 10) = ?
               AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'returned')) AS today_sales,
             (SELECT COUNT(*) FROM orders
-              WHERE substr(created_at, 1, 10) = ?
+              WHERE substr(COALESCE(datetime(created_at, '+6 hours'), created_at), 1, 10) = ?
               AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'returned')) AS today_orders,
             (SELECT COALESCE(SUM(total), 0) FROM orders
-              WHERE substr(created_at, 1, 7) = ?
+              WHERE substr(COALESCE(datetime(created_at, '+6 hours'), created_at), 1, 7) = ?
               AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'returned')) AS monthly_sales,
             (SELECT COUNT(*) FROM orders
-              WHERE substr(created_at, 1, 7) = ?
+              WHERE substr(COALESCE(datetime(created_at, '+6 hours'), created_at), 1, 7) = ?
               AND LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'returned')) AS monthly_orders,
             (SELECT COALESCE(SUM(total), 0) FROM orders
               WHERE LOWER(COALESCE(status, '')) NOT IN ('cancelled', 'returned')) AS total_sales,
@@ -3057,8 +3491,108 @@ export default {
           return json({ success: false, error: "Dashboard aggregation failed" }, 500, origin, env);
         }
 
+        // 14-day daily sales & profit breakdown in Bangladesh Standard Time (UTC+6)
+        const dailyOrdersRes = await env.DB.prepare(`
+          SELECT
+            substr(COALESCE(datetime(o.created_at, '+6 hours'), o.created_at), 1, 10) AS day,
+            COUNT(*) AS orders,
+            COALESCE(SUM(o.total), 0) AS sales
+          FROM orders o
+          WHERE substr(COALESCE(datetime(o.created_at, '+6 hours'), o.created_at), 1, 10) >= ?
+            AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'returned')
+          GROUP BY day
+          ORDER BY day ASC
+        `).bind(fourteenDaysAgoDate).all<{ day: string; orders: number; sales: number }>();
+
+        const dailyCostRes = await env.DB.prepare(`
+          SELECT
+            substr(COALESCE(datetime(o.created_at, '+6 hours'), o.created_at), 1, 10) AS day,
+            COALESCE(SUM(COALESCE(oi.buying_price, 0) * COALESCE(oi.quantity, 1)), 0) AS cost
+          FROM order_items oi
+          INNER JOIN orders o ON o.id = oi.order_id
+          WHERE substr(COALESCE(datetime(o.created_at, '+6 hours'), o.created_at), 1, 10) >= ?
+            AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'returned')
+          GROUP BY day
+        `).bind(fourteenDaysAgoDate).all<{ day: string; cost: number }>();
+
+        const dailyOrderMap = new Map<string, { orders: number; sales: number }>();
+        for (const row of dailyOrdersRes.results || []) {
+          if (row.day) {
+            dailyOrderMap.set(row.day, { orders: Number(row.orders || 0), sales: Number(row.sales || 0) });
+          }
+        }
+        const dailyCostMap = new Map<string, number>();
+        for (const row of dailyCostRes.results || []) {
+          if (row.day) dailyCostMap.set(row.day, Number(row.cost || 0));
+        }
+
+        const dailySalesHistory: Array<{ date: string; orders: number; sales: number; profit: number }> = [];
+        for (let i = 13; i >= 0; i--) {
+          const dayStr = new Date(bstNow.getTime() - i * 86400000).toISOString().slice(0, 10);
+          const agg = dailyOrderMap.get(dayStr);
+          const sales = agg ? agg.sales : 0;
+          const ordersCount = agg ? agg.orders : 0;
+          const cost = dailyCostMap.get(dayStr) || 0;
+          dailySalesHistory.push({
+            date: dayStr,
+            orders: ordersCount,
+            sales,
+            profit: Math.max(0, sales - cost)
+          });
+        }
+
+        // Top 6 Best Selling Products based on real non-cancelled order items
+        const bestSellersRes = await env.DB.prepare(`
+          SELECT
+            oi.product_id AS product_id,
+            MAX(oi.product_name) AS product_name,
+            MAX(oi.sku) AS sku,
+            MAX(oi.image_url) AS image_url,
+            COALESCE(SUM(oi.quantity), 0) AS quantity,
+            COALESCE(SUM(oi.line_total), 0) AS sales,
+            COALESCE(SUM(COALESCE(oi.buying_price, 0) * COALESCE(oi.quantity, 1)), 0) AS cost,
+            MAX(p.stock) AS stock,
+            MAX(p.selling_price) AS selling_price
+          FROM order_items oi
+          INNER JOIN orders o ON o.id = oi.order_id
+          LEFT JOIN products p ON p.id = oi.product_id
+          WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'returned')
+          GROUP BY oi.product_id
+          ORDER BY quantity DESC, sales DESC
+          LIMIT 6
+        `).all<Record<string, unknown>>();
+
+        const bestProducts = (bestSellersRes.results || []).map((row) => {
+          const sales = Number(row.sales || 0);
+          const cost = Number(row.cost || 0);
+          const qty = Number(row.quantity || 0);
+          return {
+            product_id: String(row.product_id || ""),
+            name: String(row.product_name || "Product"),
+            product_name: String(row.product_name || "Product"),
+            sku: String(row.sku || ""),
+            image_url: String(row.image_url || ""),
+            quantity: qty,
+            sold_count: qty,
+            sales,
+            selling_price: Number(row.selling_price ?? (qty > 0 ? Math.round(sales / qty) : 0)),
+            stock: row.stock !== null && row.stock !== undefined ? Number(row.stock) : 0,
+            profit: Math.max(0, sales - cost)
+          };
+        });
+
         const totalSales = Number(totalsRow.total_sales || 0);
         const totalExpenses = Number(totalsRow.total_expenses || 0);
+        const netProfit = Math.max(0, totalSales - totalExpenses);
+        const statusDistribution = {
+          pending: Number(totalsRow.pending || 0),
+          confirmed: Number(totalsRow.confirmed || 0),
+          processing: Number(totalsRow.processing || 0),
+          shipped: Number(totalsRow.shipped || 0),
+          delivered: Number(totalsRow.delivered || 0),
+          cancelled: Number(totalsRow.cancelled || 0),
+          returned: Number(totalsRow.returned || 0)
+        };
 
         return json({
           success: true,
@@ -3070,18 +3604,16 @@ export default {
             monthly_orders: Number(totalsRow.monthly_orders || 0),
             total_sales: totalSales,
             total_orders: Number(totalsRow.total_orders || 0),
-            pending: Number(totalsRow.pending || 0),
-            confirmed: Number(totalsRow.confirmed || 0),
-            processing: Number(totalsRow.processing || 0),
-            shipped: Number(totalsRow.shipped || 0),
-            delivered: Number(totalsRow.delivered || 0),
-            cancelled: Number(totalsRow.cancelled || 0),
-            returned: Number(totalsRow.returned || 0),
+            ...statusDistribution,
+            status_distribution: statusDistribution,
             products: Number(totalsRow.products || 0),
             customers: Number(totalsRow.customers || 0),
             total_stock: Number(totalsRow.total_stock || 0),
             total_expenses: totalExpenses,
-            profit: Math.max(0, totalSales - totalExpenses),
+            profit: netProfit,
+            estimated_profit: netProfit,
+            daily_sales_history: dailySalesHistory,
+            best_products: bestProducts,
             traffic: null
           }
         }, 200, origin, env);
@@ -3826,11 +4358,11 @@ export default {
         }
 
         const activeOnly = url.searchParams.get("activeOnly") === "true";
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           categories: activeOnly ? categories.filter((item) => item.active === 1) : categories
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=120, s-maxage=300, stale-while-revalidate=1800"));
       }
 
       const adminCategoriesMatch = url.pathname.match(/^\/api\/admin\/categories(?:\/([^/]+))?$/);
@@ -3923,11 +4455,11 @@ export default {
         }
 
         const activeOnly = url.searchParams.get("activeOnly") === "true";
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           subcategories: activeOnly ? subcategories.filter((item) => item.active === 1) : subcategories
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=120, s-maxage=300, stale-while-revalidate=1800"));
       }
 
       const adminSubcategoriesMatch = url.pathname.match(/^\/api\/admin\/subcategories(?:\/([^/]+))?$/);
@@ -4023,11 +4555,11 @@ export default {
         }
 
         const activeOnly = url.searchParams.get("activeOnly") === "true";
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           brands: activeOnly ? brands.filter((item) => item.active === 1) : brands
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=120, s-maxage=300, stale-while-revalidate=1800"));
       }
 
       const adminBrandsMatch = url.pathname.match(/^\/api\/admin\/brands(?:\/([^/]+))?$/);
@@ -4098,11 +4630,11 @@ export default {
         const activeOnly = url.searchParams.get("activeOnly") === "true";
         const filtered = activeOnly ? items.filter((item) => item.active === 1) : items;
 
-        return json({
+        return finalizeResponse(publicJson({
           success: true,
           source: "d1",
           [publicTaxonomy.responseKey]: filtered
-        }, 200, origin, env);
+        }, 200, origin, env, "public, max-age=120, s-maxage=300, stale-while-revalidate=1800"));
       }
 
       const taxonomyAdminMatch = url.pathname.match(
@@ -4338,6 +4870,679 @@ export default {
         assertBatchSucceeded(batchResults);
 
         return json({ success: true, deleted: true, id }, 200, origin, env);
+      }
+
+      // =========================================================================
+      // 11. CUSTOMER PRODUCT REVIEWS (D1)
+      // =========================================================================
+      if (url.pathname === "/api/reviews") {
+        const hasReviewsTable = async (): Promise<boolean> => {
+          try {
+            const row = await env.DB!.prepare(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='reviews' LIMIT 1"
+            ).first<{ name: string }>();
+            return Boolean(row?.name);
+          } catch {
+            return false;
+          }
+        };
+
+        if (request.method === "GET") {
+          const productId = (url.searchParams.get("product_id") || "").trim();
+          const hasTable = await hasReviewsTable();
+          if (!hasTable) {
+            return json({ success: true, source: "d1", reviews: [] }, 200, origin, env);
+          }
+
+          const rows = productId
+            ? await env.DB.prepare(
+                `SELECT id, product_id, user_name, rating, comment, verified_purchase, images_json, created_at
+                 FROM reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 200`
+              ).bind(productId).all<{
+                id: string;
+                product_id: string;
+                user_name: string;
+                rating: number;
+                comment: string;
+                verified_purchase: number;
+                images_json: string;
+                created_at: string;
+              }>()
+            : await env.DB.prepare(
+                `SELECT id, product_id, user_name, rating, comment, verified_purchase, images_json, created_at
+                 FROM reviews ORDER BY created_at DESC LIMIT 300`
+              ).all<{
+                id: string;
+                product_id: string;
+                user_name: string;
+                rating: number;
+                comment: string;
+                verified_purchase: number;
+                images_json: string;
+                created_at: string;
+              }>();
+
+          const reviews = (rows.results || []).map((r) => {
+            let images: string[] = [];
+            try {
+              images = sanitizePublicImages(JSON.parse(r.images_json || "[]"));
+            } catch {
+              images = [];
+            }
+            return {
+              id: r.id,
+              product_id: r.product_id,
+              user_name: r.user_name,
+              rating: Number(r.rating),
+              comment: r.comment,
+              verified_purchase: r.verified_purchase === 1,
+              images: images.length > 0 ? images : undefined,
+              created_at: r.created_at
+            };
+          });
+
+          return finalizeResponse(publicJson(
+            { success: true, source: "d1", reviews },
+            200,
+            origin,
+            env,
+            "public, max-age=60, s-maxage=180, stale-while-revalidate=600"
+          ));
+        }
+
+        if (request.method === "POST") {
+          let body: Record<string, unknown>;
+          try {
+            body = await request.json() as Record<string, unknown>;
+          } catch {
+            return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+          }
+
+          const productId = String(body.product_id || "").trim();
+          const comment = String(body.comment || "").trim();
+          const userName = String(body.user_name || "Verified Customer").trim().slice(0, 100) || "Verified Customer";
+          const rating = Math.round(Number(body.rating));
+
+          if (!productId || productId.length > 128) {
+            return json({ success: false, error: "Valid product_id is required" }, 400, origin, env);
+          }
+          if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+            return json({ success: false, error: "Rating must be between 1 and 5" }, 400, origin, env);
+          }
+          if (!comment || comment.length > 1500) {
+            return json({ success: false, error: "Comment must be 1 to 1500 characters" }, 400, origin, env);
+          }
+
+          const hasTable = await hasReviewsTable();
+          if (!hasTable) {
+            return json({ success: false, error: "Reviews table migration (0010) not applied yet" }, 503, origin, env);
+          }
+
+          const id = typeof body.id === "string" && /^[a-zA-Z0-9_-]{3,80}$/.test(body.id)
+            ? body.id
+            : `rev-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+          const now = new Date().toISOString();
+          const safeImages = sanitizePublicImages(body.images);
+
+          const res = await env.DB.prepare(
+            `INSERT INTO reviews (id, product_id, user_name, rating, comment, verified_purchase, images_json, created_at)
+             VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               rating = excluded.rating,
+               comment = excluded.comment,
+               user_name = excluded.user_name`
+          ).bind(id, productId, userName, rating, comment, JSON.stringify(safeImages), now).run();
+
+          if (!res.success) {
+            return json({ success: false, error: "Failed to save review" }, 500, origin, env);
+          }
+
+          return json({
+            success: true,
+            source: "d1",
+            review: {
+              id,
+              product_id: productId,
+              user_name: userName,
+              rating,
+              comment,
+              verified_purchase: true,
+              images: safeImages.length > 0 ? safeImages : undefined,
+              created_at: now
+            }
+          }, 201, origin, env);
+        }
+
+        return json({ success: false, error: "Method not allowed" }, 405, origin, env);
+      }
+
+      // =========================================================================
+      // 12. ABOUT US PAGE (D1 store_settings + R2 CEO Image Upload)
+      // =========================================================================
+      if (url.pathname === "/api/about" && request.method === "GET") {
+        const row = await env.DB.prepare(
+          "SELECT value_json FROM store_settings WHERE setting_key = 'about_page_data' LIMIT 1"
+        ).first<{ value_json: string }>();
+
+        let data: Record<string, unknown> | null = null;
+        if (row?.value_json) {
+          try {
+            data = JSON.parse(row.value_json) as Record<string, unknown>;
+          } catch {
+            data = null;
+          }
+        }
+        return finalizeResponse(publicJson(
+          { success: true, source: "d1", data },
+          200,
+          origin,
+          env,
+          "public, max-age=300, s-maxage=600, stale-while-revalidate=3600"
+        ));
+      }
+
+      if (url.pathname === "/api/admin/about") {
+        if (request.method !== "GET" && (!origin || !isAllowedOrigin(origin, env))) {
+          return json({ success: false, error: "Valid Origin required" }, 403, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "settings.manage");
+        if (!auth.ok) {
+          return json({ success: false, error: auth.error }, auth.status, origin, env);
+        }
+
+        if (request.method === "GET") {
+          const row = await env.DB.prepare(
+            "SELECT value_json FROM store_settings WHERE setting_key = 'about_page_data' LIMIT 1"
+          ).first<{ value_json: string }>();
+          let data: Record<string, unknown> | null = null;
+          if (row?.value_json) {
+            try { data = JSON.parse(row.value_json) as Record<string, unknown>; } catch { data = null; }
+          }
+          return json({ success: true, source: "d1", data }, 200, origin, env);
+        }
+
+        if (request.method === "PUT" || request.method === "POST") {
+          let body: Record<string, unknown>;
+          try {
+            body = await request.json() as Record<string, unknown>;
+          } catch {
+            return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+          }
+
+          const serialized = JSON.stringify({ ...body, updated_at: new Date().toISOString() });
+          if (serialized.length > 200_000) {
+            return json({ success: false, error: "About page payload too large" }, 413, origin, env);
+          }
+
+          const now = new Date().toISOString();
+          const batchResults = await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO store_settings (setting_key, value_json, updated_at)
+               VALUES ('about_page_data', ?, ?)
+               ON CONFLICT(setting_key) DO UPDATE SET
+                 value_json = excluded.value_json,
+                 updated_at = excluded.updated_at`
+            ).bind(serialized, now),
+            buildAuditStatement(env.DB, auth.session.admin_id, null, "about.updated", { size: serialized.length }, now)
+          ]);
+          assertBatchSucceeded(batchResults);
+
+          return json({
+            success: true,
+            source: "d1",
+            data: JSON.parse(serialized)
+          }, 200, origin, env);
+        }
+
+        return json({ success: false, error: "Method not allowed" }, 405, origin, env);
+      }
+
+      if (url.pathname === "/api/admin/about/upload-ceo" && request.method === "POST") {
+        if (!origin || !isAllowedOrigin(origin, env)) {
+          return json({ success: false, error: "Valid Origin required" }, 403, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "settings.manage");
+        if (!auth.ok) {
+          return json({ success: false, error: auth.error }, auth.status, origin, env);
+        }
+        if (!env.MEDIA_BUCKET) {
+          return json({ success: false, error: "Cloudflare R2 media bucket is not configured", code: "R2_NOT_CONFIGURED" }, 503, origin, env);
+        }
+
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+        }
+
+        const dataUrl = String(body.data_url || "");
+        const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/i);
+        if (!match) {
+          return json({ success: false, error: "Valid base64 image (JPG, PNG, WebP, GIF) is required" }, 400, origin, env);
+        }
+        const mimeType = match[1].toLowerCase();
+        const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : mimeType.includes("gif") ? "gif" : "jpg";
+        const bytes = base64ToBytes(match[2]);
+        if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) {
+          return json({ success: false, error: "Image size must be between 1 byte and 5MB" }, 400, origin, env);
+        }
+
+        const objectKey = `about/ceo-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+        await env.MEDIA_BUCKET.put(objectKey, bytes, {
+          httpMetadata: {
+            contentType: mimeType,
+            cacheControl: "public, max-age=31536000, immutable"
+          }
+        });
+
+        return json({
+          success: true,
+          key: objectKey,
+          url: `/api/product-image/${encodeURIComponent(objectKey)}`
+        }, 201, origin, env);
+      }
+
+      // =========================================================================
+      // 12b. COURIER DISPATCH (Steadfast & Pathao 1-Click API Integration)
+      // =========================================================================
+      const loadCourierSettings = async (db: D1Database): Promise<Record<string, string>> => {
+        const res = await db.prepare(
+          `SELECT setting_key, value_json FROM store_settings
+           WHERE setting_key IN (
+             'steadfast_api_key','steadfast_secret_key',
+             'pathao_client_id','pathao_client_secret','pathao_username','pathao_password','pathao_store_id'
+           )`
+        ).all<{ setting_key: string; value_json: string }>();
+        const out: Record<string, string> = {};
+        for (const row of res.results || []) {
+          try {
+            const parsed = JSON.parse(row.value_json);
+            if (parsed !== null && parsed !== undefined) out[row.setting_key] = String(parsed);
+          } catch {
+            if (row.value_json) out[row.setting_key] = String(row.value_json);
+          }
+        }
+        return out;
+      };
+
+      if (url.pathname === "/api/admin/courier/steadfast/balance") {
+        if (request.method !== "GET") {
+          return json({ success: false, error: "Method not allowed" }, 405, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "orders.update");
+        if (!auth.ok) return json({ success: false, error: auth.error }, auth.status, origin, env);
+
+        const stored = await loadCourierSettings(env.DB);
+        const key = String(url.searchParams.get("apiKey") || stored.steadfast_api_key || "").trim();
+        const secret = String(url.searchParams.get("secretKey") || stored.steadfast_secret_key || "").trim();
+        if (!key || !secret) {
+          return json({ success: false, error: "Steadfast API Key & Secret Key are required." }, 400, origin, env);
+        }
+
+        try {
+          const sfRes = await fetch("https://portal.packzy.com/api/v1/get_balance", {
+            method: "GET",
+            headers: {
+              "Api-Key": key,
+              "Secret-Key": secret,
+              Accept: "application/json"
+            }
+          });
+          const data = await sfRes.json().catch(() => null) as Record<string, unknown> | null;
+          if (!sfRes.ok || !data) {
+            return json({
+              success: false,
+              error: String(data?.message || `Steadfast balance check failed (HTTP ${sfRes.status})`)
+            }, 400, origin, env);
+          }
+          return json({
+            success: true,
+            current_balance: Number(data.current_balance ?? data.balance ?? 0)
+          }, 200, origin, env);
+        } catch (err) {
+          return json({
+            success: false,
+            error: `Steadfast connection error: ${err instanceof Error ? err.message : "Network error"}`
+          }, 502, origin, env);
+        }
+      }
+
+      if (url.pathname === "/api/admin/courier/steadfast/book") {
+        if (request.method !== "POST") {
+          return json({ success: false, error: "Method not allowed" }, 405, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "orders.update");
+        if (!auth.ok) return json({ success: false, error: auth.error }, auth.status, origin, env);
+
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+        }
+
+        const orderId = String(body.orderId || "").trim();
+        if (!orderId) {
+          return json({ success: false, error: "Order ID is required." }, 400, origin, env);
+        }
+
+        const orderRow = await env.DB.prepare(
+          "SELECT id, order_number, status, total, customer_name, phone, address, district, area, data_json FROM orders WHERE id = ? OR order_number = ? LIMIT 1"
+        ).bind(orderId, orderId).first<Record<string, unknown>>();
+        if (!orderRow) {
+          return json({ success: false, error: "Order not found." }, 404, origin, env);
+        }
+
+        let orderData: Record<string, unknown> = {};
+        try { orderData = JSON.parse(String(orderRow.data_json || "{}")); } catch {}
+
+        const stored = await loadCourierSettings(env.DB);
+        const key = String(body.apiKey || stored.steadfast_api_key || "").trim();
+        const secret = String(body.secretKey || stored.steadfast_secret_key || "").trim();
+        if (!key || !secret) {
+          return json({
+            success: false,
+            error: "Steadfast API Key অথবা Secret Key সেট করা নেই। অ্যাডমিন সেটিংস থেকে দিন।"
+          }, 400, origin, env);
+        }
+
+        const recipientPhone = String(orderRow.phone || orderData.phone || orderData.customer_phone || "").replace(/[^0-9]/g, "");
+        if (recipientPhone.length < 10) {
+          return json({ success: false, error: "Valid recipient phone number is required for Steadfast booking." }, 400, origin, env);
+        }
+
+        const invoiceNumber = String(orderRow.order_number || orderRow.id);
+        const codRaw = body.codAmount !== undefined ? Number(body.codAmount) : Number(orderRow.total ?? orderData.total ?? 0);
+        const amountToCollect = Number.isFinite(codRaw) && codRaw >= 0 ? Math.round(codRaw) : 0;
+        const recipientAddress = [
+          orderRow.address || orderData.address,
+          orderRow.area || orderData.area,
+          orderData.thana,
+          orderRow.district || orderData.district
+        ].filter(Boolean).map(String).join(", ").trim() || "Bangladesh";
+
+        let sfRes: Response;
+        let sfData: Record<string, unknown> | null = null;
+        try {
+          sfRes = await fetch("https://portal.packzy.com/api/v1/create_order", {
+            method: "POST",
+            headers: {
+              "Api-Key": key,
+              "Secret-Key": secret,
+              "Content-Type": "application/json",
+              Accept: "application/json"
+            },
+            body: JSON.stringify({
+              invoice: invoiceNumber,
+              recipient_name: String(orderRow.customer_name || orderData.customer_name || "Customer").slice(0, 100),
+              recipient_phone: recipientPhone,
+              recipient_address: recipientAddress.slice(0, 250),
+              cod_amount: amountToCollect,
+              note: String(body.note || orderData.note || `Maxora Shop Order #${invoiceNumber}`).slice(0, 250)
+            })
+          });
+          sfData = await sfRes.json().catch(() => null) as Record<string, unknown> | null;
+        } catch (err) {
+          return json({
+            success: false,
+            error: `Steadfast connection error: ${err instanceof Error ? err.message : "Network error"}`
+          }, 502, origin, env);
+        }
+
+        const sfStatus = Number(sfData?.status ?? 0);
+        if (!sfRes.ok || !sfData || (sfStatus !== 200 && sfStatus !== 201)) {
+          const detail = sfData?.errors ? JSON.stringify(sfData.errors) : String(sfData?.message || `HTTP ${sfRes.status}`);
+          return json({ success: false, error: `Steadfast Booking Failed: ${detail}` }, 400, origin, env);
+        }
+
+        const consignment = (sfData.consignment && typeof sfData.consignment === "object"
+          ? sfData.consignment
+          : {}) as Record<string, unknown>;
+        const trkCode = String(consignment.tracking_code || consignment.consignment_id || "");
+        const consignmentId = String(consignment.consignment_id || trkCode);
+        const trkUrl = `https://steadfast.com.bd/t/${encodeURIComponent(trkCode || consignmentId)}`;
+        const now = new Date().toISOString();
+
+        const existingTimeline = Array.isArray(orderData.timeline) ? orderData.timeline : [];
+        const timelineEvent = {
+          status: "Shipped",
+          timestamp: now,
+          note: `Parcel booked with Steadfast Courier (Consignment: #${consignmentId}, Tracking: ${trkCode})`,
+          by: auth.session.email
+        };
+
+        const updatedOrder: Record<string, unknown> = {
+          ...orderData,
+          id: String(orderRow.id),
+          order_number: invoiceNumber,
+          status: "Shipped",
+          courier_name: "Steadfast",
+          courier_tracking_code: trkCode,
+          courier_consignment_id: consignmentId,
+          courier_tracking_url: trkUrl,
+          courier_status: String(consignment.status || "in_review"),
+          courier_assigned_at: now,
+          timeline: [...existingTimeline, timelineEvent],
+          updated_at: now
+        };
+
+        const batchResults = await env.DB.batch([
+          env.DB.prepare("UPDATE orders SET status = 'Shipped', data_json = ?, updated_at = ? WHERE id = ?")
+            .bind(JSON.stringify(updatedOrder), now, String(orderRow.id)),
+          buildAuditStatement(env.DB, auth.session.admin_id, null, "courier.steadfast.booked", {
+            order_id: String(orderRow.id),
+            order_number: invoiceNumber,
+            consignment_id: consignmentId,
+            tracking_code: trkCode
+          }, now)
+        ]);
+        assertBatchSucceeded(batchResults);
+
+        return json({
+          success: true,
+          message: `Steadfast-এ পার্সেল সফলভাবে বুক হয়েছে! ট্র্যাকিং কোড: ${trkCode}`,
+          consignment_id: consignmentId,
+          tracking_code: trkCode,
+          tracking_url: trkUrl,
+          order: updatedOrder
+        }, 200, origin, env);
+      }
+
+      if (url.pathname === "/api/admin/courier/pathao/book") {
+        if (request.method !== "POST") {
+          return json({ success: false, error: "Method not allowed" }, 405, origin, env);
+        }
+        const auth = await requireAdminPermission(request, env, "orders.update");
+        if (!auth.ok) return json({ success: false, error: auth.error }, auth.status, origin, env);
+
+        let body: Record<string, unknown>;
+        try {
+          body = await request.json() as Record<string, unknown>;
+        } catch {
+          return json({ success: false, error: "Invalid JSON" }, 400, origin, env);
+        }
+
+        const orderId = String(body.orderId || "").trim();
+        if (!orderId) {
+          return json({ success: false, error: "Order ID is required." }, 400, origin, env);
+        }
+
+        const orderRow = await env.DB.prepare(
+          "SELECT id, order_number, status, total, customer_name, phone, address, district, area, data_json FROM orders WHERE id = ? OR order_number = ? LIMIT 1"
+        ).bind(orderId, orderId).first<Record<string, unknown>>();
+        if (!orderRow) {
+          return json({ success: false, error: "Order not found." }, 404, origin, env);
+        }
+
+        let orderData: Record<string, unknown> = {};
+        try { orderData = JSON.parse(String(orderRow.data_json || "{}")); } catch {}
+
+        const stored = await loadCourierSettings(env.DB);
+        const cId = String(body.clientId || stored.pathao_client_id || "").trim();
+        const cSecret = String(body.clientSecret || stored.pathao_client_secret || "").trim();
+        const uName = String(body.username || stored.pathao_username || "").trim();
+        const uPass = String(body.password || stored.pathao_password || "").trim();
+        const sId = Number(body.storeId || stored.pathao_store_id || 1);
+
+        if (!cId || !cSecret || !uName || !uPass) {
+          return json({
+            success: false,
+            error: "Pathao Client ID, Client Secret, Username এবং Password প্রদান করুন।"
+          }, 400, origin, env);
+        }
+
+        let accessToken = "";
+        try {
+          const authRes = await fetch("https://api-hermes.pathao.com/aladdin/api/v1/issue-token", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({
+              client_id: cId,
+              client_secret: cSecret,
+              username: uName,
+              password: uPass,
+              grant_type: "password"
+            })
+          });
+          const authData = await authRes.json().catch(() => null) as Record<string, unknown> | null;
+          if (!authRes.ok || !authData?.access_token) {
+            return json({
+              success: false,
+              error: `Pathao Authentication Failed: ${String(authData?.message || authData?.error || "Invalid credentials")}`
+            }, 400, origin, env);
+          }
+          accessToken = String(authData.access_token);
+        } catch (err) {
+          return json({
+            success: false,
+            error: `Pathao connection error: ${err instanceof Error ? err.message : "Network error"}`
+          }, 502, origin, env);
+        }
+
+        const recipientPhone = String(orderRow.phone || orderData.phone || orderData.customer_phone || "").replace(/[^0-9]/g, "");
+        const invoiceNumber = String(orderRow.order_number || orderRow.id);
+        const codRaw = body.codAmount !== undefined ? Number(body.codAmount) : Number(orderRow.total ?? orderData.total ?? 0);
+        const amountToCollect = Number.isFinite(codRaw) && codRaw >= 0 ? Math.round(codRaw) : 0;
+        const recipientAddress = [
+          orderRow.address || orderData.address,
+          orderRow.area || orderData.area,
+          orderData.thana,
+          orderRow.district || orderData.district
+        ].filter(Boolean).map(String).join(", ").trim() || "Bangladesh";
+
+        const itemsList = Array.isArray(orderData.items) ? orderData.items : [];
+        let orderRes: Response;
+        let pathaoResp: Record<string, unknown> | null = null;
+        try {
+          orderRes = await fetch("https://api-hermes.pathao.com/aladdin/api/v1/orders", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+              Accept: "application/json"
+            },
+            body: JSON.stringify({
+              store_id: Number.isFinite(sId) ? sId : 1,
+              merchant_order_id: invoiceNumber,
+              recipient_name: String(orderRow.customer_name || orderData.customer_name || "Customer").slice(0, 100),
+              recipient_phone: recipientPhone,
+              recipient_address: recipientAddress.slice(0, 250),
+              recipient_city: 1,
+              recipient_zone: 1,
+              delivery_type: 48,
+              item_type: 2,
+              special_instruction: String(body.note || orderData.note || "Handle with care").slice(0, 250),
+              item_quantity: Math.max(1, itemsList.length),
+              item_weight: 0.5,
+              amount_to_collect: amountToCollect
+            })
+          });
+          pathaoResp = await orderRes.json().catch(() => null) as Record<string, unknown> | null;
+        } catch (err) {
+          return json({
+            success: false,
+            error: `Pathao order request error: ${err instanceof Error ? err.message : "Network error"}`
+          }, 502, origin, env);
+        }
+
+        const pData = (pathaoResp?.data && typeof pathaoResp.data === "object"
+          ? pathaoResp.data
+          : {}) as Record<string, unknown>;
+        if (!orderRes.ok || !pData.consignment_id) {
+          return json({
+            success: false,
+            error: `Pathao Order Creation Failed: ${String(pathaoResp?.message || JSON.stringify(pathaoResp?.errors || pathaoResp || "Unknown error"))}`
+          }, 400, origin, env);
+        }
+
+        const consignmentId = String(pData.consignment_id);
+        const trkUrl = `https://pathao.com/courier/tracking/?consignment_id=${encodeURIComponent(consignmentId)}`;
+        const now = new Date().toISOString();
+        const existingTimeline = Array.isArray(orderData.timeline) ? orderData.timeline : [];
+        const timelineEvent = {
+          status: "Shipped",
+          timestamp: now,
+          note: `Parcel booked with Pathao Courier (Consignment: #${consignmentId})`,
+          by: auth.session.email
+        };
+
+        const updatedOrder: Record<string, unknown> = {
+          ...orderData,
+          id: String(orderRow.id),
+          order_number: invoiceNumber,
+          status: "Shipped",
+          courier_name: "Pathao",
+          courier_tracking_code: consignmentId,
+          courier_consignment_id: consignmentId,
+          courier_tracking_url: trkUrl,
+          courier_status: String(pData.order_status || "Pending"),
+          courier_assigned_at: now,
+          timeline: [...existingTimeline, timelineEvent],
+          updated_at: now
+        };
+
+        const batchResults = await env.DB.batch([
+          env.DB.prepare("UPDATE orders SET status = 'Shipped', data_json = ?, updated_at = ? WHERE id = ?")
+            .bind(JSON.stringify(updatedOrder), now, String(orderRow.id)),
+          buildAuditStatement(env.DB, auth.session.admin_id, null, "courier.pathao.booked", {
+            order_id: String(orderRow.id),
+            order_number: invoiceNumber,
+            consignment_id: consignmentId
+          }, now)
+        ]);
+        assertBatchSucceeded(batchResults);
+
+        return json({
+          success: true,
+          message: `Pathao-তে পার্সেল সফলভাবে বুক হয়েছে! কনসাইনমেন্ট আইডি: ${consignmentId}`,
+          consignment_id: consignmentId,
+          tracking_code: consignmentId,
+          tracking_url: trkUrl,
+          order: updatedOrder
+        }, 200, origin, env);
+      }
+
+      // =========================================================================
+      // 13. CATALOG REVALIDATE (Authenticated Admin Cache Bump)
+      // =========================================================================
+      if (url.pathname === "/api/revalidate" && request.method === "POST") {
+        const auth = await requireAdminPermission(request, env, [
+          "products.create",
+          "products.update",
+          "products.delete",
+          "taxonomy.manage",
+          "settings.manage"
+        ]);
+        if (!auth.ok) {
+          return json({ success: false, error: auth.error }, auth.status, origin, env);
+        }
+        const now = new Date().toISOString();
+        const res = await bumpCatalogMetaStatement(env.DB, now).run();
+        if (!res.success) {
+          return json({ success: false, error: "Failed to bump catalog version" }, 500, origin, env);
+        }
+        return json({ success: true, revalidated: true, updated_at: now }, 200, origin, env);
       }
 
       return json({ success: false, error: "Not found" }, 404, origin, env);

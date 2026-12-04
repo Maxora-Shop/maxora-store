@@ -4,10 +4,14 @@ compatibility_date = "2026-11-11"
 workers_dev = false
 
 # ==============================================================================
-# PRODUCTION DEPLOYMENT CONFIGURATION (DO NOT CUTOVER WITHOUT D1/R2 IDs)
+# PRODUCTION DEPLOYMENT CONFIGURATION (100% CLOUDFLARE FREE TIER)
 # ------------------------------------------------------------------------------
-# Replace REPLACE_WITH_PRODUCTION_D1_DATABASE_ID with your real D1 database_id
-# from `wrangler d1 list` before deploying to production.
+# Run `bash scripts/setup-cloudflare-free.sh` from the project root to:
+#   1. Login to Cloudflare
+#   2. Create free D1 database `maxora-shop-db` & auto-fill database_id below
+#   3. Create free R2 bucket `maxora-shop-media` (10 GB free, $0 egress)
+#   4. Apply D1 SQL migrations (0001..0010)
+#   5. Deploy Worker (attach Custom Domain `api.maxorabd.com` in Cloudflare Dashboard)
 # Set required secrets via `wrangler secret put <NAME>`:
 #   - ADMIN_BOOTSTRAP_SECRET   (one-time main admin bootstrap)
 #   - UDDOKTAPAY_API_KEY       (optional, if online payment is enabled)

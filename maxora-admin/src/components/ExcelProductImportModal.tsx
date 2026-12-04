@@ -715,7 +715,7 @@ export const ExcelProductImportModal: React.FC<ExcelProductImportModalProps> = (
     setIsImporting(true);
     setImportProgress({ current: 0, total: validOnes.length });
 
-    const effectivePass = adminPassword || (typeof window !== 'undefined' ? (sessionStorage.getItem('maxora_admin_token') || sessionStorage.getItem('maxora_admin_password') || localStorage.getItem('maxora_admin_password')) : null) || undefined;
+    const effectivePass = adminPassword || undefined;
     const storefrontBase = typeof window !== 'undefined' && window.location.origin ? window.location.origin : 'https://maxorashop.com';
 
     // Map existing categories and auto-create any new categories mentioned in the Excel file

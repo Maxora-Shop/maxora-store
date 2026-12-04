@@ -107,6 +107,7 @@ const Youtube = ({ className }: { className?: string }) => (
 import { Product, Order, Customer, StoreSettings, DashboardTotals, OrderStatus, ProductColor, Category, SubCategory, ProductType, ChildCategory, Brand, LiveTrafficAnalytics } from '../types';
 import { BD_DISTRICTS, getThanasForDistrict } from '../data/bangladeshData';
 import { storeService } from '../services/storeService';
+import { resolveAdminApiBase, STOREFRONT_PUBLIC_URL } from '../utils/apiBase';
 import { CustomerOrdersModal } from './CustomerOrdersModal';
 import { InvoiceModal } from './InvoiceModal';
 import { AdminOrderAnalytics } from './AdminOrderAnalytics';
@@ -472,14 +473,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return sessionStorage.getItem('maxora_admin_username') || '';
   });
   const [showPassword, setShowPassword] = useState(false);
-  const ADMIN_API_BASE = (() => {
-    try {
-      const configured = String((import.meta as any).env?.VITE_API_URL || '').trim();
-      return configured ? configured.replace(/\/+$/, '') : '';
-    } catch {
-      return '';
-    }
-  })();
+  const ADMIN_API_BASE = resolveAdminApiBase();
 
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -723,6 +717,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [showAddTypeInput, setShowAddTypeInput] = useState(false);
   const [newProductTypeInput, setNewProductTypeInput] = useState('');
   const [isManageTypesModalOpen, setIsManageTypesModalOpen] = useState(false);
+  const [confirmResetProductTypes, setConfirmResetProductTypes] = useState(false);
+  const [confirmRemoveOrderItemIdx, setConfirmRemoveOrderItemIdx] = useState<number | null>(null);
 
   // Quick Category, Subcategory, Child Category inline creation states in Product Modal
   const [showAddCategoryInput, setShowAddCategoryInput] = useState(false);
@@ -775,8 +771,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       // 2. Upload to server backend (/api/upload-image)
       let serverPath = '/favicon.ico';
       try {
-        const uploadRes = await fetch('/api/upload-image', {
+        const uploadRes = await fetch(`${ADMIN_API_BASE}/api/upload-image`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             data_url: dataUrl,
@@ -832,8 +829,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       // 2. Upload to server backend (/api/upload-image)
       let serverPath = dataUrl;
       try {
-        const uploadRes = await fetch('/api/upload-image', {
+        const uploadRes = await fetch(`${ADMIN_API_BASE}/api/upload-image`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             data_url: dataUrl,
@@ -880,8 +878,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       showToast('ছবি আপলোড হচ্ছে...', 'info');
 
-      // Upload directly to Cloudinary via server API
-      const httpsUrl = await uploadProductImageToStorage(file, prodId, { isGallery: false });
+      // Upload directly to Cloudflare R2 with branded product-name URL (https://maxorabd.com/<product-slug>.webp)
+      const httpsUrl = await uploadProductImageToStorage(file, prodId, {
+        isGallery: false,
+        productName: editingProduct?.name,
+        productSlug: editingProduct?.slug,
+      });
       if (httpsUrl) {
         setEditingProduct((prev) => (prev ? { ...prev, id: prev.id || prodId, image_url: httpsUrl } : prev));
         showToast('ছবি সফলভাবে ক্লাউডে সংরক্ষিত হয়েছে!', 'success');
@@ -907,6 +909,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const httpsUrl = await uploadProductImageToStorage(file, prodId, {
         isGallery: true,
         galleryIndex: currentImages.length + 1,
+        productName: editingProduct?.name,
+        productSlug: editingProduct?.slug,
       });
 
       if (httpsUrl) {
@@ -1259,6 +1263,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const prodId = editingProduct?.id || `prod-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`;
       const httpsUrl = await uploadProductImageToStorage(file, prodId, {
         customName: `color-${newColorName || 'variant'}`,
+        productName: editingProduct?.name,
+        productSlug: editingProduct?.slug,
+        variantLabel: newColorName || 'variant',
       });
       setNewColorImageUrl(httpsUrl);
       showToast('কালার ছবি আপলোড সফল হয়েছে!', 'success');
@@ -1286,6 +1293,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedCustomerForHistory, setSelectedCustomerForHistory] = useState<Customer | null>(null);
   const [selectedOrderForInvoice, setSelectedOrderForInvoice] = useState<Order | null>(null);
   const [selectedOrderForCourier, setSelectedOrderForCourier] = useState<Order | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Restore authenticated D1 HttpOnly session on page load
   useEffect(() => {
@@ -1421,30 +1434,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       setOrders(realtimeOrders);
       setRecentOrders(realtimeOrders.slice(0, 8));
-      // update totals dynamically
-      const pending = realtimeOrders.filter((o) => o.status === 'Pending').length;
-      const completed = realtimeOrders.filter((o) => o.status === 'Delivered').length;
-      const revenue = realtimeOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-      setTotals((prev) => ({
-        ...prev,
-        total_orders: realtimeOrders.length,
-        pending_orders: pending,
-        delivered_orders: completed,
-        total_revenue: revenue,
-      }));
+      // Update real DashboardTotals fields dynamically (excluding Cancelled & Returned from sales)
+      const validOrders = realtimeOrders.filter(
+        (o) => o.status !== 'Cancelled' && o.status !== 'Returned'
+      );
+      const statusDist = {
+        pending: realtimeOrders.filter((o) => o.status === 'Pending').length,
+        confirmed: realtimeOrders.filter((o) => o.status === 'Confirmed').length,
+        processing: realtimeOrders.filter((o) => o.status === 'Processing').length,
+        shipped: realtimeOrders.filter((o) => o.status === 'Shipped').length,
+        delivered: realtimeOrders.filter((o) => o.status === 'Delivered').length,
+        cancelled: realtimeOrders.filter((o) => o.status === 'Cancelled').length,
+        returned: realtimeOrders.filter((o) => o.status === 'Returned').length,
+      };
+      const totalSales = validOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+      setTotals((prev) => {
+        if (!prev) return prev;
+        const expenses = Number(prev.total_expenses || 0);
+        const profit = Math.max(0, totalSales - expenses);
+        return {
+          ...prev,
+          total_orders: realtimeOrders.length,
+          total_sales: totalSales,
+          profit,
+          estimated_profit: profit,
+          ...statusDist,
+          status_distribution: statusDist,
+        };
+      });
     });
 
-    // Auto-refresh orders gracefully without exhausting Firestore quota (12s interval)
-    const pollInterval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        storeService.getAllAdminOrders('', password).then((list) => {
-          if (list && list.length > 0) setOrders(list);
-        }).catch(() => {});
-      }
-    }, 12000);
-
-    // Instant refresh when admin tabs back into the dashboard window
+    // Free-Tier friendly focus refresh (throttled to at most once every 20s; subscribeToOrders handles 45s polling)
+    let lastFocusRefreshAt = Date.now();
     const handleWindowFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 20000) return;
+      lastFocusRefreshAt = now;
       storeService.getAllAdminOrders('', password).then((list) => {
         if (list && list.length > 0) setOrders(list);
       }).catch(() => {});
@@ -1459,13 +1485,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('visibilitychange', handleWindowFocus);
       unsubscribeOrders();
-      clearInterval(pollInterval);
     };
   }, [isAuthenticated, adminRole, adminPermissions, isOrderSoundEnabled, playOrderAlertChime]);
 
-  // Dedicated real-time live traffic poller (only when authenticated with traffic.read permission)
+  // Dedicated live traffic poller (only runs on overview/traffic tabs at 60s interval to save Free Tier quota)
   useEffect(() => {
     if (!isAuthenticated) return;
+    if (currentTab !== 'overview' && currentTab !== 'traffic') return;
     const canReadTraffic = adminRole === 'main_admin' || adminPermissions.includes('traffic.read');
     if (!canReadTraffic) return;
 
@@ -1488,13 +1514,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (isAutoRefreshTraffic && typeof document !== 'undefined' && document.visibilityState === 'visible') {
         fetchTraffic();
       }
-    }, 10000);
+    }, 60000);
 
     return () => {
       isSubscribed = false;
       clearInterval(interval);
     };
-  }, [isAuthenticated, adminRole, adminPermissions, isAutoRefreshTraffic, password]);
+  }, [isAuthenticated, currentTab, adminRole, adminPermissions, isAutoRefreshTraffic, password]);
 
   useEffect(() => {
     if (globalSettings) {
@@ -2212,6 +2238,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (dataTotals?.traffic) {
         setTrafficAnalytics(dataTotals.traffic);
       }
+      if (Array.isArray(dataTotals?.best_products) && dataTotals.best_products.length > 0) {
+        setBestProducts(dataTotals.best_products);
+      }
       if (can('orders.read') || can('reports.read')) {
         const ordersList = await storeService.getAllAdminOrders('', p);
         setOrders(ordersList);
@@ -2220,7 +2249,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (can('products.read')) {
         const productsList = await storeService.getAllAdminProducts(p);
         setProducts(productsList);
-        setBestProducts(productsList.slice(0, 6));
+        if (!Array.isArray(dataTotals?.best_products) || dataTotals.best_products.length === 0) {
+          const sortedBySales = [...productsList]
+            .filter((item) => item.active !== 0 && item.active !== false)
+            .sort((a, b) => (Number(b.sold_count || 0) - Number(a.sold_count || 0)))
+            .slice(0, 6);
+          setBestProducts(sortedBySales);
+        }
       }
       if (can('customers.read')) {
         const custList = await storeService.getAllCustomers(p);
@@ -2370,7 +2405,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         updated_at: new Date().toISOString(),
       };
 
-      const effectivePassword = password || (typeof window !== 'undefined' ? (sessionStorage.getItem('maxora_admin_token') || sessionStorage.getItem('maxora_admin_password') || localStorage.getItem('maxora_admin_password')) : null) || undefined;
+      const effectivePassword = undefined;
       
       if (isEditingExisting) {
         await storeService.updateProduct(productToSave.id, productToSave, effectivePassword);
@@ -2411,26 +2446,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleDeleteProduct = async (id?: number | string, name?: string) => {
+  const handleDeleteProduct = (id?: number | string, name?: string) => {
     if (!id) return;
     if (!hasAdminPermission('products.delete')) {
       showToast('You do not have permission to delete products', 'error');
       return;
     }
-    if (!confirm(`Are you sure you want to delete "${name || 'this product'}"?`)) return;
-
-    try {
-      setLoading(true);
-      await storeService.deleteProduct(id, password);
-      setProducts((prev) => prev.filter((p) => String(p.id) !== String(id) && p.sku !== String(id) && p.slug !== String(id)));
-      showToast('Product deleted successfully', 'success');
-      await loadProducts();
-      onSettingsUpdated();
-    } catch (err: any) {
-      showToast('Failed to delete product: ' + err.message, 'error');
-    } finally {
-      setLoading(false);
-    }
+    setConfirmDialog({
+      title: 'প্রোডাক্ট ডিলিট করুন',
+      message: `আপনি কি নিশ্চিত "${name || 'এই প্রোডাক্টটি'}" ডিলিট করতে চান?`,
+      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+      onConfirm: async () => {
+        try {
+          setLoading(true);
+          await storeService.deleteProduct(id, password);
+          setProducts((prev) => prev.filter((p) => String(p.id) !== String(id) && p.sku !== String(id) && p.slug !== String(id)));
+          showToast('Product deleted successfully', 'success');
+          await loadProducts();
+          onSettingsUpdated();
+        } catch (err: any) {
+          showToast('Failed to delete product: ' + err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   };
 
   const handleToggleFeatured = async (product: Product) => {
@@ -2649,22 +2689,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const item = currentItems[index];
     if (!item) return;
 
-    if (window.confirm(`Are you sure you want to remove "${item.product_name}" from this order?`)) {
-      currentItems.splice(index, 1);
-      const newSubtotal = currentItems.reduce(
-        (sum, it) => sum + (Number(it.unit_price || 0) * (Number(it.quantity) || 1)),
-        0
-      );
-      const delivery = Number(editingOrder.delivery_charge || 0);
+    currentItems.splice(index, 1);
+    const newSubtotal = currentItems.reduce(
+      (sum, it) => sum + (Number(it.unit_price || 0) * (Number(it.quantity) || 1)),
+      0
+    );
+    const delivery = Number(editingOrder.delivery_charge || 0);
 
-      setEditingOrder({
-        ...editingOrder,
-        items: currentItems,
-        subtotal: newSubtotal,
-        total: newSubtotal + delivery,
-      });
-      showToast(`Removed "${item.product_name}" from order`, 'success');
-    }
+    setEditingOrder({
+      ...editingOrder,
+      items: currentItems,
+      subtotal: newSubtotal,
+      total: newSubtotal + delivery,
+    });
+    setConfirmRemoveOrderItemIdx(null);
+    showToast(`Removed "${item.product_name}" from order`, 'success');
   };
 
   const handleAddProductToOrder = (prod: Product) => {
@@ -2721,46 +2760,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     showToast(`Added "${prod.name}" to order`, 'success');
   };
 
-  const handleDeleteOrder = async (orderId: number | string, orderNumber: string) => {
+  const handleDeleteOrder = (orderId: number | string, orderNumber: string) => {
     if (!hasAdminPermission('orders.delete')) {
       showToast('You do not have permission to delete orders', 'error');
       return;
     }
-    if (!confirm(`Are you sure you want to delete order #${orderNumber}?`)) return;
-
-    try {
-      setLoading(true);
-      await storeService.deleteOrder(orderId, password);
-      setOrders((prev) => prev.filter((o) => String(o.id) !== String(orderId) && o.order_number !== String(orderNumber) && String(o.id) !== String(orderNumber)));
-      showToast(`Order #${orderNumber} deleted successfully`, 'success');
-      if (editingOrder?.id === orderId) {
-        setIsOrderModalOpen(false);
-        setEditingOrder(null);
-      }
-      await loadOrders();
-      if (currentTab === 'overview') loadOverview();
-    } catch (err: any) {
-      showToast('Failed to delete order: ' + err.message, 'error');
-    } finally {
-      setLoading(false);
-    }
+    setConfirmDialog({
+      title: 'অর্ডার ডিলিট করুন',
+      message: `আপনি কি নিশ্চিত অর্ডার #${orderNumber} ডিলিট করতে চান?`,
+      confirmLabel: 'হ্যাঁ, ডিলিট করুন',
+      onConfirm: async () => {
+        try {
+          setLoading(true);
+          await storeService.deleteOrder(orderId, password);
+          setOrders((prev) => prev.filter((o) => String(o.id) !== String(orderId) && o.order_number !== String(orderNumber) && String(o.id) !== String(orderNumber)));
+          showToast(`Order #${orderNumber} deleted successfully`, 'success');
+          if (editingOrder?.id === orderId) {
+            setIsOrderModalOpen(false);
+            setEditingOrder(null);
+          }
+          await loadOrders();
+          if (currentTab === 'overview') loadOverview();
+        } catch (err: any) {
+          showToast('Failed to delete order: ' + err.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   };
 
-  const handlePurgeDemoData = async () => {
-    if (!confirm('Are you sure you want to purge all demo orders and refresh cache?')) return;
-    try {
-      setLoading(true);
-      localStorage.setItem('maxora_orders_v1', JSON.stringify([]));
-      setOrders([]);
-      showToast('Demo cache purged successfully!', 'success');
-      await loadOverview();
-      await loadOrders();
-      await loadProducts();
-    } catch (e: any) {
-      showToast('Error purging demo data: ' + e.message, 'error');
-    } finally {
-      setLoading(false);
-    }
+  const handlePurgeDemoData = () => {
+    setConfirmDialog({
+      title: 'ক্যাশ রিফ্রেশ করুন',
+      message: 'আপনি কি লোকাল অর্ডার ক্যাশ ক্লিয়ার করে লাইভ ডাটাবেজ থেকে রিফ্রেশ করতে চান?',
+      confirmLabel: 'হ্যাঁ, রিফ্রেশ করুন',
+      onConfirm: async () => {
+        try {
+          setLoading(true);
+          localStorage.setItem('maxora_orders_v1', JSON.stringify([]));
+          setOrders([]);
+          showToast('Demo cache purged successfully!', 'success');
+          await loadOverview();
+          await loadOrders();
+          await loadProducts();
+        } catch (e: any) {
+          showToast('Error purging demo data: ' + e.message, 'error');
+        } finally {
+          setLoading(false);
+        }
+      },
+    });
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -4265,23 +4315,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setIsExcelImportModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 text-white text-xs font-black shadow-md shadow-emerald-600/30 transition-all cursor-pointer ring-2 ring-emerald-400/30"
-                  title="এক্সেল ফাইল দিয়ে প্রোডাক্ট আপলোড করুন"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>📊 এক্সেল থেকে প্রোডাক্ট আপলোড</span>
-                </button>
-                <button
-                  onClick={handlePurgeDemoData}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700 hover:bg-rose-100 shadow-xs cursor-pointer"
-                  title="Purge legacy fake orders and refresh cache"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Purge Fake Data</span>
-                </button>
+                {hasAdminPermission('products.create') && (
+                  <button
+                    type="button"
+                    onClick={() => setIsExcelImportModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 text-white text-xs font-black shadow-md shadow-emerald-600/30 transition-all cursor-pointer ring-2 ring-emerald-400/30"
+                    title="এক্সেল ফাইল দিয়ে প্রোডাক্ট আপলোড করুন"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>📊 এক্সেল থেকে প্রোডাক্ট আপলোড</span>
+                  </button>
+                )}
                 <button
                   onClick={() => loadOverview()}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-zinc-200 text-xs font-bold text-zinc-700 hover:bg-zinc-50 shadow-xs cursor-pointer"
@@ -4290,36 +4334,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span>Refresh Data</span>
                 </button>
               </div>
-            </div>
-
-            {/* Quick Action Banner: Bulk Excel Product Upload */}
-            <div className="bg-gradient-to-r from-emerald-950 via-zinc-900 to-teal-950 border border-emerald-500/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg text-white">
-              <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0 text-emerald-400 shadow-inner">
-                  <FileSpreadsheet className="w-6 h-6" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-black text-sm sm:text-base text-white">
-                      এক্সেল ফাইল দিয়ে বাল্ক প্রোডাক্ট আপলোড ও অটো ক্যাটাগরি
-                    </h3>
-                    <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500 text-zinc-950 px-2 py-0.5 rounded-full">
-                      নতুন ফিচার
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-300 mt-1 max-w-2xl">
-                    কম্পিউটারে এক্সেল ফাইলে সব প্রোডাক্টের নাম, মূল্য, ক্যাটাগরি ও স্টক লিখে এক ক্লিকে আপলোড করুন। স্বয়ংক্রিয়ভাবে ক্যাটাগরি তৈরি, ক্যাটাগরি অনুযায়ী ফিল্টার ও হাই-স্পিড গুগল এসইও সেট হয়ে যাবে।
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsExcelImportModalOpen(true)}
-                className="self-start sm:self-auto px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-black text-xs sm:text-sm shadow-md shadow-emerald-500/30 flex items-center gap-2 transition-all cursor-pointer active:scale-95 shrink-0"
-              >
-                <Upload className="w-4 h-4" />
-                <span>এক্সেল আপলোড শুরু করুন</span>
-              </button>
             </div>
 
             {/* ====================================================
@@ -4363,10 +4377,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         ? 'bg-emerald-100/80 border-emerald-300 text-emerald-800 shadow-2xs'
                         : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
                     }`}
-                    title={isAutoRefreshTraffic ? 'স্বয়ংক্রিয় রিফ্রেশ চালু আছে (প্রতি ১০ সেকেন্ড)' : 'অটো রিফ্রেশ বন্ধ'}
+                    title={isAutoRefreshTraffic ? 'স্বয়ংক্রিয় রিফ্রেশ চালু আছে (প্রতি ৬০ সেকেন্ড — ফ্রি কোটা ফ্রেন্ডলি)' : 'অটো রিফ্রেশ বন্ধ'}
                   >
                     <Radio className={`w-3.5 h-3.5 ${isAutoRefreshTraffic ? 'animate-pulse text-emerald-600' : 'text-zinc-400'}`} />
-                    <span>{isAutoRefreshTraffic ? 'অটো-রিফ্রেশ চালু (১০ সে.)' : 'অটো-রিফ্রেশ বন্ধ'}</span>
+                    <span>{isAutoRefreshTraffic ? 'অটো-রিফ্রেশ চালু (৬০ সে.)' : 'অটো-রিফ্রেশ বন্ধ'}</span>
                   </button>
 
                   <button
@@ -4457,25 +4471,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-baseline justify-between text-xs font-black">
                     <span className="text-emerald-700 flex items-center gap-1">
                       <Smartphone className="w-3 h-3" />
-                      <span>{trafficAnalytics?.device_breakdown?.mobile_percent ?? 88}% মোবাইল</span>
+                      <span>{trafficAnalytics?.device_breakdown?.mobile_percent ?? 0}% মোবাইল</span>
                     </span>
                     <span className="text-amber-800">
-                      {trafficAnalytics?.device_breakdown?.desktop_percent ?? 12}% পিসি
+                      {trafficAnalytics?.device_breakdown?.desktop_percent ?? 0}% পিসি
                     </span>
                   </div>
                   {/* Visual Progress Bar */}
                   <div className="w-full h-2 bg-amber-100/90 rounded-full mt-2 overflow-hidden flex">
                     <div
                       className="bg-emerald-500 h-full rounded-l-full transition-all"
-                      style={{ width: `${trafficAnalytics?.device_breakdown?.mobile_percent ?? 88}%` }}
+                      style={{ width: `${trafficAnalytics?.device_breakdown?.mobile_percent ?? 0}%` }}
                     />
                     <div
                       className="bg-amber-500 h-full rounded-r-full transition-all"
-                      style={{ width: `${trafficAnalytics?.device_breakdown?.desktop_percent ?? 12}%` }}
+                      style={{ width: `${trafficAnalytics?.device_breakdown?.desktop_percent ?? 0}%` }}
                     />
                   </div>
                   <p className="text-[10px] text-amber-800/80 mt-1 font-medium">
-                    অধিকাংশ কাস্টমার স্মার্টফোন থেকে ব্রাউজ করছেন
+                    {trafficAnalytics?.device_breakdown
+                      ? 'ভিজিটরদের ডিভাইস ব্যবহারের রিয়েল-টাইম অনুপাত'
+                      : 'ফ্রি কোটা বাঁচাতে লাইভ পিং বন্ধ আছে — Meta Pixel / GA4 থেকে ট্র্যাফিক দেখুন'}
                   </p>
                 </div>
               </div>
@@ -4555,30 +4571,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {/* Sub-Tab 2: Traffic Sources */}
                 {trafficActiveTab === 'sources' && (
                   <div className="mt-3.5 space-y-3 animate-fade-in">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      {(trafficAnalytics?.traffic_sources || [
-                        { source: 'Facebook / Meta Ads', count: 14, percentage: 56 },
-                        { source: 'Direct / Organic', count: 7, percentage: 28 },
-                        { source: 'Google Search', count: 3, percentage: 12 },
-                        { source: 'WhatsApp / Referral', count: 1, percentage: 4 },
-                      ]).map((src, idx) => (
-                        <div key={idx} className="bg-white border border-emerald-100 rounded-xl p-3.5 space-y-2 shadow-2xs">
-                          <div className="flex items-center justify-between text-xs font-bold">
-                            <span className="text-slate-800">{src.source}</span>
-                            <span className="text-emerald-600 font-extrabold">{src.percentage}%</span>
+                    {trafficAnalytics?.traffic_sources && trafficAnalytics.traffic_sources.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {trafficAnalytics.traffic_sources.map((src, idx) => (
+                          <div key={idx} className="bg-white border border-emerald-100 rounded-xl p-3.5 space-y-2 shadow-2xs">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span className="text-slate-800">{src.source}</span>
+                              <span className="text-emerald-600 font-extrabold">{src.percentage}%</span>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className="bg-emerald-500 h-full rounded-full"
+                                style={{ width: `${src.percentage}%` }}
+                              />
+                            </div>
+                            <p className="text-[10px] text-slate-500 font-medium">
+                              {src.count} টি সেশন রেকর্ড করা হয়েছে
+                            </p>
                           </div>
-                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="bg-emerald-500 h-full rounded-full"
-                              style={{ width: `${src.percentage}%` }}
-                            />
-                          </div>
-                          <p className="text-[10px] text-slate-500 font-medium">
-                            {src.count} টি সেশন রেকর্ড করা হয়েছে
-                          </p>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-4 rounded-xl bg-emerald-50/40 border border-emerald-100 text-center text-xs text-slate-600">
+                        এখনও কোনো ট্র্যাফিক সোর্স রেকর্ড হয়নি। অ্যাড রান করার সময় Settings → Marketing থেকে Meta Pixel ও Google Analytics (GA4) আইডি যুক্ত করলে নির্ভুল অ্যাড ট্র্যাফিক দেখতে পারবেন।
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4626,58 +4643,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Primary KPI Metric Cards Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-8 gap-3 sm:gap-4">
-              {/* 0a. Live Online Customers */}
-              <div
-                onClick={() => handleTabChange('traffic')}
-                className="bg-gradient-to-br from-emerald-50/90 to-teal-50/50 p-4 rounded-2xl border border-emerald-300/80 shadow-xs space-y-1 hover:border-emerald-400 hover:shadow-sm transition-all cursor-pointer group"
-                title="ক্লিক করে লাইভ ভিজিটর বিস্তারিত দেখুন"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-600"></span>
-                    </span>
-                    Live Online
-                  </span>
-                  <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs group-hover:scale-110 transition-transform">
-                    <Activity className="w-3.5 h-3.5" />
-                  </div>
-                </div>
-                <div className="text-xl sm:text-2xl font-black text-emerald-700 tracking-tight flex items-baseline gap-1">
-                  <span>{trafficAnalytics?.live_now ?? totals?.traffic?.live_now ?? 0}</span>
-                  <span className="text-xs font-bold text-emerald-600">জন</span>
-                </div>
-                <div className="text-[10px] text-emerald-700/90 font-medium truncate">
-                  এই মুহূর্তে সরাসরি সাইটে আছেন
-                </div>
-              </div>
-
-              {/* 0b. Today's Unique Visitors */}
-              <div
-                onClick={() => handleTabChange('traffic')}
-                className="bg-gradient-to-br from-blue-50/90 to-indigo-50/50 p-4 rounded-2xl border border-blue-300/80 shadow-xs space-y-1 hover:border-blue-400 hover:shadow-sm transition-all cursor-pointer group"
-                title="ক্লিক করে আজকের ভিজিটর বিস্তারিত দেখুন"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800">
-                    Today Visitors
-                  </span>
-                  <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-xs group-hover:scale-110 transition-transform">
-                    <Users className="w-3.5 h-3.5" />
-                  </div>
-                </div>
-                <div className="text-xl sm:text-2xl font-black text-blue-700 tracking-tight flex items-baseline gap-1">
-                  <span>{trafficAnalytics?.today_visitors ?? totals?.traffic?.today_visitors ?? 0}</span>
-                  <span className="text-xs font-bold text-blue-600">জন</span>
-                </div>
-                <div className="text-[10px] text-blue-700/90 font-medium truncate">
-                  {trafficAnalytics?.today_page_views ?? totals?.traffic?.today_page_views ?? 0} বার পেজ ভিউ
-                </div>
-              </div>
-              {/* 1. Today's Sales */}
+            {/* Primary KPI Metric Cards Grid (Balanced 2x4 = 8 Business KPIs) */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+              {/* 1. Today's Sales (Bangladesh Time) */}
               <div className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors">
                 <div className="flex items-center justify-between text-zinc-400">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Today's Sales</span>
@@ -4686,10 +4654,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  ৳{(totals?.today_sales || 0).toLocaleString('en-BD')}
+                  ৳{Number(totals?.today_sales ?? 0).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
-                  {totals?.today_orders || 0} orders placed today
+                  {Number(totals?.today_orders ?? 0)} orders today (BD time)
                 </div>
               </div>
 
@@ -4702,14 +4670,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  ৳{(totals?.monthly_sales || 0).toLocaleString('en-BD')}
+                  ৳{Number(totals?.monthly_sales ?? 0).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
-                  {totals?.monthly_orders || 0} orders this month
+                  {Number(totals?.monthly_orders ?? 0)} orders this month
                 </div>
               </div>
 
-              {/* 3. Total Sales */}
+              {/* 3. Total Sales (Excluding Cancelled & Returned) */}
               <div className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors">
                 <div className="flex items-center justify-between text-zinc-400">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Total Sales</span>
@@ -4718,15 +4686,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  ৳{(totals?.total_sales || orders.reduce((s, o) => s + Number(o.total || 0), 0)).toLocaleString('en-BD')}
+                  ৳{Number(
+                    totals?.total_sales ??
+                      orders
+                        .filter((o) => o.status !== 'Cancelled' && o.status !== 'Returned')
+                        .reduce((s, o) => s + Number(o.total || 0), 0)
+                  ).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
-                  All-time gross sales
+                  Net valid sales (excl. cancelled)
                 </div>
               </div>
 
-              {/* 4. Total Orders */}
-              <div className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors">
+              {/* 4. Gross Profit */}
+              <div className="bg-emerald-50/40 p-4 rounded-2xl border border-emerald-200/80 shadow-xs space-y-1 hover:border-emerald-300 transition-colors">
+                <div className="flex items-center justify-between text-zinc-400">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Gross Profit</span>
+                  <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <TrendingUp className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-emerald-700">
+                  ৳{Number(totals?.estimated_profit ?? totals?.profit ?? 0).toLocaleString('en-BD')}
+                </div>
+                <div className="text-[10px] text-emerald-700/80 font-medium">
+                  Sales minus buying cost
+                </div>
+              </div>
+
+              {/* 5. Total Orders */}
+              <div
+                onClick={() => handleTabChange('orders')}
+                className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors cursor-pointer"
+              >
                 <div className="flex items-center justify-between text-zinc-400">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Total Orders</span>
                   <div className="w-7 h-7 rounded-lg bg-zinc-100 text-zinc-700 flex items-center justify-center">
@@ -4734,15 +4726,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  {orders.length || (totals?.total_orders || 0)}
+                  {Number(totals?.total_orders ?? orders.length).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
-                  Completed & in-progress
+                  All recorded store orders
                 </div>
               </div>
 
-              {/* 5. Inventory Stock Units */}
-              <div className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors">
+              {/* 6. Total Customers */}
+              <div
+                onClick={() => handleTabChange('customers')}
+                className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between text-zinc-400">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Customers</span>
+                  <div className="w-7 h-7 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center">
+                    <Users className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-zinc-950">
+                  {Number(totals?.customers ?? customers.length).toLocaleString('en-BD')}
+                </div>
+                <div className="text-[10px] text-zinc-400 font-medium">
+                  Unique store buyers
+                </div>
+              </div>
+
+              {/* 7. Inventory Stock Units */}
+              <div
+                onClick={() => handleTabChange('products')}
+                className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors cursor-pointer"
+              >
                 <div className="flex items-center justify-between text-zinc-400">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Total Stock</span>
                   <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
@@ -4750,14 +4764,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  {products.reduce((acc, p) => acc + (Number(p.stock) || 0), 0)}
+                  {Number(
+                    totals?.total_stock ?? products.reduce((acc, p) => acc + Math.max(0, Number(p.stock) || 0), 0)
+                  ).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
-                  {products.length} active products
+                  {Number(totals?.products ?? products.length)} active products
                 </div>
               </div>
 
-              {/* 6. Total Buying Cost */}
+              {/* 8. Total Buying Cost */}
               <div className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-xs space-y-1 hover:border-zinc-300 transition-colors">
                 <div className="flex items-center justify-between text-zinc-400">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Buying Cost</span>
@@ -4766,26 +4782,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-zinc-950">
-                  ৳{(totals?.total_expenses || 0).toLocaleString('en-BD')}
+                  ৳{Number(totals?.total_expenses ?? 0).toLocaleString('en-BD')}
                 </div>
                 <div className="text-[10px] text-zinc-400 font-medium">
                   Product wholesale cost
-                </div>
-              </div>
-
-              {/* 7. Estimated Net Profit */}
-              <div className="bg-white p-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/20 shadow-xs space-y-1 hover:border-emerald-300 transition-colors">
-                <div className="flex items-center justify-between text-zinc-400">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Gross Profit</span>
-                  <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                    <TrendingUp className="w-3.5 h-3.5" />
-                  </div>
-                </div>
-                <div className="text-xl sm:text-2xl font-black text-emerald-700">
-                  ৳{(totals?.estimated_profit || 0).toLocaleString('en-BD')}
-                </div>
-                <div className="text-[10px] text-emerald-700/80 font-medium">
-                  Sales minus buying cost
                 </div>
               </div>
             </div>
@@ -4840,7 +4840,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <Layers className="w-4 h-4 text-emerald-600" />
                   <span>Order Pipeline & Status Breakdown</span>
                 </h3>
-                <span className="text-xs text-zinc-400">{orders.length} total orders</span>
+                <span className="text-xs text-zinc-400">{totals?.total_orders ?? orders.length} total orders</span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
@@ -4850,7 +4850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <Clock className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-amber-600 mt-1">
-                    {totals?.status_distribution?.pending ?? orders.filter(o => o.status === 'Pending').length}
+                    {totals?.status_distribution?.pending ?? totals?.pending ?? orders.filter(o => o.status === 'Pending').length}
                   </div>
                 </div>
 
@@ -4860,7 +4860,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <CheckCircle className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-blue-600 mt-1">
-                    {totals?.status_distribution?.confirmed ?? orders.filter(o => o.status === 'Confirmed').length}
+                    {totals?.status_distribution?.confirmed ?? totals?.confirmed ?? orders.filter(o => o.status === 'Confirmed').length}
                   </div>
                 </div>
 
@@ -4870,7 +4870,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <Package className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-sky-600 mt-1">
-                    {totals?.status_distribution?.processing ?? orders.filter(o => o.status === 'Processing').length}
+                    {totals?.status_distribution?.processing ?? totals?.processing ?? orders.filter(o => o.status === 'Processing').length}
                   </div>
                 </div>
 
@@ -4880,7 +4880,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <Truck className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-purple-600 mt-1">
-                    {totals?.status_distribution?.shipped ?? orders.filter(o => o.status === 'Shipped').length}
+                    {totals?.status_distribution?.shipped ?? totals?.shipped ?? orders.filter(o => o.status === 'Shipped').length}
                   </div>
                 </div>
 
@@ -4890,7 +4890,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <CheckCircle className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-emerald-600 mt-1">
-                    {totals?.status_distribution?.delivered ?? orders.filter(o => o.status === 'Delivered').length}
+                    {totals?.status_distribution?.delivered ?? totals?.delivered ?? orders.filter(o => o.status === 'Delivered').length}
                   </div>
                 </div>
 
@@ -4900,7 +4900,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <XCircle className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-rose-600 mt-1">
-                    {totals?.status_distribution?.cancelled ?? orders.filter(o => o.status === 'Cancelled').length}
+                    {totals?.status_distribution?.cancelled ?? totals?.cancelled ?? orders.filter(o => o.status === 'Cancelled').length}
                   </div>
                 </div>
 
@@ -4910,7 +4910,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <AlertTriangle className="w-3.5 h-3.5" />
                   </div>
                   <div className="text-xl font-black text-orange-600 mt-1">
-                    {totals?.status_distribution?.returned ?? orders.filter(o => o.status === 'Returned').length}
+                    {totals?.status_distribution?.returned ?? totals?.returned ?? orders.filter(o => o.status === 'Returned').length}
                   </div>
                 </div>
               </div>
@@ -5013,20 +5013,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </td>
                           <td className="py-3 text-right">
                             <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={() => setSelectedOrderForCourier(ord)}
-                                title="কুরিয়ার বুকিং বা অ্যাসাইন করুন"
-                                className="text-[11px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 px-2 py-1 rounded-md cursor-pointer flex items-center gap-1 shadow-2xs"
-                              >
-                                <Truck className="w-3 h-3" />
-                                <span>কুরিয়ার</span>
-                              </button>
-                              <button
-                                onClick={() => handleOpenEditOrderModal(ord)}
-                                className="text-xs font-bold text-zinc-700 hover:text-zinc-950 px-2 py-1 hover:bg-zinc-100 rounded-md cursor-pointer"
-                              >
-                                Edit
-                              </button>
+                              {hasAdminPermission('orders.update') && (
+                                <>
+                                  <button
+                                    onClick={() => setSelectedOrderForCourier(ord)}
+                                    title="কুরিয়ার বুকিং বা অ্যাসাইন করুন"
+                                    className="text-[11px] font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 px-2 py-1 rounded-md cursor-pointer flex items-center gap-1 shadow-2xs"
+                                  >
+                                    <Truck className="w-3 h-3" />
+                                    <span>কুরিয়ার</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenEditOrderModal(ord)}
+                                    className="text-xs font-bold text-zinc-700 hover:text-zinc-950 px-2 py-1 hover:bg-zinc-100 rounded-md cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                </>
+                              )}
                               <button
                                 onClick={() => setSelectedOrderForInvoice(ord)}
                                 title="Print Invoice"
@@ -5057,24 +5061,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
 
                 <div className="space-y-3">
-                  {bestProducts.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-3 rounded-xl bg-zinc-50 border border-zinc-100"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <div className="font-bold text-xs text-zinc-900 truncate">
-                          {item.name || item.product_name}
+                  {bestProducts.map((item, idx) => {
+                    const exactStock = Math.max(0, Number(item.stock ?? 0));
+                    const soldQty = Number(item.quantity ?? item.sold_count ?? 0);
+                    return (
+                      <div
+                        key={item.product_id || item.id || idx}
+                        className="flex items-center justify-between p-3 rounded-xl bg-zinc-50 border border-zinc-100"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="font-bold text-xs text-zinc-900 truncate">
+                            {item.name || item.product_name}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span>{item.sku || `SKU-${idx + 1}`}</span>
+                            <span>·</span>
+                            {exactStock === 0 ? (
+                              <span className="text-rose-600 font-bold">Out of Stock</span>
+                            ) : (
+                              <span>{exactStock} in stock</span>
+                            )}
+                            {soldQty > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="text-emerald-700 font-bold">{soldQty} sold</span>
+                              </>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-zinc-500">
-                          {item.sku || 'SKU-00' + (idx + 1)} · {item.stock || 10} in stock
+                        <div className="text-xs font-black text-emerald-700 shrink-0 text-right">
+                          <div>৳{Number(item.selling_price || 0).toLocaleString('en-BD')}</div>
+                          {Number(item.sales || 0) > 0 && (
+                            <div className="text-[10px] text-zinc-400 font-semibold">
+                              মোট ৳{Number(item.sales).toLocaleString('en-BD')}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <div className="text-xs font-black text-emerald-700 shrink-0">
-                        ৳{Number(item.selling_price || 0).toLocaleString('en-BD')}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {bestProducts.length === 0 && (
                     <div className="py-8 text-center text-zinc-400 text-xs">
                       No sales recorded yet.
@@ -5138,7 +5163,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="button"
                   onClick={() => {
                     if (typeof window !== 'undefined') {
-                      window.open('/', '_blank', 'noopener,noreferrer');
+                      window.open(`${STOREFRONT_PUBLIC_URL}/`, '_blank', 'noopener,noreferrer');
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all cursor-pointer shadow-xs"
@@ -10387,8 +10412,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         isOpen={isExcelImportModalOpen}
         onClose={() => setIsExcelImportModalOpen(false)}
         onSuccess={(count) => {
-          const effectivePass = password || (typeof window !== 'undefined' ? (sessionStorage.getItem('maxora_admin_token') || sessionStorage.getItem('maxora_admin_password') || localStorage.getItem('maxora_admin_password')) : null) || undefined;
-          loadProducts(effectivePass);
+          loadProducts();
           loadCategories();
           onSettingsUpdated();
           if (currentTab === 'overview') loadOverview();
@@ -12231,28 +12255,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-xs font-bold text-zinc-700">
                     Active Product Types ({availableProductTypes.length}):
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm('Reset product types to standard defaults?')) {
-                        const defaults = [
-                          'Standard Product',
-                          'Variant Product',
-                          'Combo Offer',
-                          'Physical Product',
-                          'Digital Product',
-                          'Pre-Order',
-                          'Hot Deal'
-                        ];
-                        setAvailableProductTypes(defaults);
-                        localStorage.setItem('maxora_custom_product_types', JSON.stringify(defaults));
-                        showToast('Reset to default product types', 'info');
-                      }
-                    }}
-                    className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-800 underline cursor-pointer"
-                  >
-                    Reset Defaults
-                  </button>
+                  {confirmResetProductTypes ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const defaults = [
+                            'Standard Product',
+                            'Variant Product',
+                            'Combo Offer',
+                            'Physical Product',
+                            'Digital Product',
+                            'Pre-Order',
+                            'Hot Deal'
+                          ];
+                          setAvailableProductTypes(defaults);
+                          localStorage.setItem('maxora_custom_product_types', JSON.stringify(defaults));
+                          setConfirmResetProductTypes(false);
+                          showToast('Reset to default product types', 'info');
+                        }}
+                        className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-bold cursor-pointer"
+                      >
+                        Confirm Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetProductTypes(false)}
+                        className="px-2 py-0.5 bg-zinc-200 hover:bg-zinc-300 text-zinc-700 rounded text-[11px] font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetProductTypes(true)}
+                      className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-800 underline cursor-pointer"
+                    >
+                      Reset Defaults
+                    </button>
+                  )}
                 </div>
 
                 <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
@@ -12589,15 +12631,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </span>
                             </div>
 
-                            {/* Remove button */}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveOrderItem(index)}
-                              className="w-7 h-7 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer"
-                              title="Remove item from order"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {/* Remove button with inline confirmation */}
+                            {confirmRemoveOrderItemIdx === index ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveOrderItem(index)}
+                                  className="px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveOrderItemIdx(null)}
+                                  className="px-1.5 py-1 rounded-md bg-zinc-200 hover:bg-zinc-300 text-zinc-700 text-[10px] font-semibold cursor-pointer"
+                                >
+                                  No
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveOrderItemIdx(index)}
+                                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors cursor-pointer"
+                                title="Remove item from order"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -13221,7 +13282,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setSelectedOrderForInvoice(null);
           const slug = getProductSlug(p);
           if (slug && typeof window !== 'undefined') {
-            window.open(`/product/${slug}`, '_blank', 'noopener,noreferrer');
+            window.open(`${STOREFRONT_PUBLIC_URL}/product/${encodeURIComponent(slug)}`, '_blank', 'noopener,noreferrer');
           }
         }}
       />
@@ -13247,6 +13308,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           }
         }}
       />
+
+      {/* Inline Confirmation Modal (replaces native browser confirm()) */}
+      {confirmDialog && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white text-zinc-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-zinc-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-red-50 text-red-600 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-black text-zinc-900">{confirmDialog.title}</h3>
+                <p className="text-sm text-zinc-600 leading-relaxed">{confirmDialog.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 transition-colors cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  await action();
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-700 transition-colors cursor-pointer"
+              >
+                {confirmDialog.confirmLabel || 'নিশ্চিত করুন'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

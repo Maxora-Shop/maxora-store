@@ -128,13 +128,21 @@ class VisitorTrackingService {
     return false;
   }
 
+  private isTrackingEndpointAvailable(): boolean {
+    if (typeof window === 'undefined') return false;
+    const explicit = typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ENABLE_TRAFFIC_PING === 'true';
+    if (explicit) return true;
+    const host = window.location?.hostname || '';
+    return host === 'localhost' || host === '127.0.0.1' || host.includes('run.app');
+  }
+
   /**
    * Send heartbeat or page view ping to server
    */
   public async ping(customPath?: string, customTitle?: string, force: boolean = false): Promise<void> {
-    if (typeof window === 'undefined' || this.isIgnoredPath()) return;
+    if (typeof window === 'undefined' || !this.isTrackingEndpointAvailable() || this.isIgnoredPath()) return;
     const now = Date.now();
-    if (!force && !customPath && now - this.lastPingTime < 4000) return;
+    if (!force && !customPath && now - this.lastPingTime < 15000) return;
 
     const path = customPath || window.location.pathname || '/';
     const title = customTitle || (typeof document !== 'undefined' ? document.title : '') || 'Maxora Storefront';
@@ -173,24 +181,24 @@ class VisitorTrackingService {
    * Initialize automatic heartbeat and navigation listener
    */
   public init(): void {
-    if (typeof window === 'undefined' || this.isInitialized) return;
+    if (typeof window === 'undefined' || this.isInitialized || !this.isTrackingEndpointAvailable()) return;
     this.isInitialized = true;
 
     // 1. Initial page view ping immediately
     this.ping(undefined, undefined, true);
 
-    // 2. Heartbeat ping every 30 seconds if tab is active
+    // 2. Heartbeat ping every 2 minutes if tab is active (Free-Tier quota friendly)
     this.heartbeatInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         this.ping(this.currentPath);
       }
-    }, 30000);
+    }, 120000);
 
-    // 3. Tab visibility change listener: ping immediately when user returns to tab
+    // 3. Tab visibility change listener: ping when user returns after idle gap
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         const timeSinceLast = Date.now() - this.lastPingTime;
-        if (timeSinceLast > 25000) {
+        if (timeSinceLast > 90000) {
           this.ping(this.currentPath);
         }
       }

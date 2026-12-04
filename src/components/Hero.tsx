@@ -46,27 +46,16 @@ export const Hero: React.FC<HeroProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const [resolvedImages, setResolvedImages] = useState<Record<string, string>>({});
 
-  const handleImageError = async (imgSrc: string) => {
+  const heroApiBase = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/+$/, '');
+
+  const handleImageError = (imgSrc: string) => {
     if (!imgSrc || resolvedImages[imgSrc]) return;
     const match = imgSrc.match(/img-[a-z0-9_-]+/i);
     if (match) {
       const imgId = match[0];
-      try {
-        // If image URL wasn't using relative /api/product-image/, switch to it immediately
-        const relUrl = `/api/product-image/${imgId}`;
-        if (imgSrc !== relUrl && !imgSrc.endsWith(relUrl)) {
-          setResolvedImages((prev) => ({ ...prev, [imgSrc]: relUrl }));
-          return;
-        }
-        // Direct Firestore fallback if available
-        const { doc, getDoc } = await import('firebase/firestore');
-        const { db } = await import('../firebase');
-        const snap = await getDoc(doc(db, 'uploaded_images', imgId));
-        if (snap.exists() && snap.data()?.data_url) {
-          setResolvedImages((prev) => ({ ...prev, [imgSrc]: snap.data().data_url }));
-        }
-      } catch (err) {
-        console.warn('Fallback banner image fetch error:', err);
+      const relUrl = `${heroApiBase}/api/product-image/${imgId}`;
+      if (imgSrc !== relUrl && !imgSrc.endsWith(`/api/product-image/${imgId}`)) {
+        setResolvedImages((prev) => ({ ...prev, [imgSrc]: relUrl }));
       }
     }
   };
@@ -75,9 +64,11 @@ export const Hero: React.FC<HeroProps> = ({
     if (!url) return '';
     let clean = url;
     if (clean.includes('/api/product-image/')) {
-      clean = clean.substring(clean.indexOf('/api/product-image/'));
+      const pathPart = clean.substring(clean.indexOf('/api/product-image/'));
+      clean = heroApiBase ? `${heroApiBase}${pathPart}` : pathPart;
     } else if (clean.includes('localhost:3000')) {
-      clean = clean.replace(/^https?:\/\/localhost:3000/i, '');
+      const stripped = clean.replace(/^https?:\/\/localhost:3000/i, '');
+      clean = heroApiBase && stripped.startsWith('/api/') ? `${heroApiBase}${stripped}` : stripped;
     }
     return resolvedImages[clean] || clean;
   };

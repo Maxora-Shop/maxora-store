@@ -97,6 +97,7 @@ export const AdminAiAssistant: React.FC<AdminAiAssistantProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
 
   // Modals state
   const [editingCommand, setEditingCommand] = useState<{
@@ -203,12 +204,21 @@ export const AdminAiAssistant: React.FC<AdminAiAssistantProps> = ({
     setEditingCommand(null);
   };
 
-  // Delete Custom Command
+  // Delete Custom Command (two-click inline confirmation)
   const handleDeleteCommand = (index: number) => {
-    if (confirm('আপনি কি নিশ্চিত এই AI কমান্ডটি ডিলিট করতে চান?')) {
-      const updated = customCommands.filter((_, i) => i !== index);
-      setCustomCommands(updated);
+    const key = `cmd-${index}`;
+    if (pendingDeleteKey !== key) {
+      setPendingDeleteKey(key);
+      setErrorMessage('AI কমান্ডটি ডিলিট নিশ্চিত করতে আবার ডিলিট বাটনে ক্লিক করুন।');
+      window.setTimeout(() => {
+        setPendingDeleteKey((prev) => (prev === key ? null : prev));
+      }, 6000);
+      return;
     }
+    setPendingDeleteKey(null);
+    setErrorMessage('');
+    const updated = customCommands.filter((_, i) => i !== index);
+    setCustomCommands(updated);
   };
 
   // Toggle Command Active Status
@@ -222,9 +232,10 @@ export const AdminAiAssistant: React.FC<AdminAiAssistantProps> = ({
   const handleAddCommandPreset = (title: string, commandText: string) => {
     const existing = customCommands.find((c) => c.title.toLowerCase() === title.toLowerCase());
     if (existing) {
-      alert(`"${title}" নিয়মটি ইতিমধ্যে তালিকায় রয়েছে।`);
+      setErrorMessage(`"${title}" নিয়মটি ইতিমধ্যে তালিকায় রয়েছে।`);
       return;
     }
+    setErrorMessage('');
     const newCmd: AiCustomCommand = {
       id: `cmd-${Date.now()}`,
       title,
@@ -263,12 +274,21 @@ export const AdminAiAssistant: React.FC<AdminAiAssistantProps> = ({
     setEditingQuestion(null);
   };
 
-  // Delete Question
+  // Delete Question (two-click inline confirmation)
   const handleDeleteQuestion = (index: number) => {
-    if (confirm('আপনি কি এই সাজেস্টিভ প্রশ্নটি মুছে ফেলতে চান?')) {
-      const updated = suggestedQuestions.filter((_, i) => i !== index);
-      setSuggestedQuestions(updated);
+    const key = `sq-${index}`;
+    if (pendingDeleteKey !== key) {
+      setPendingDeleteKey(key);
+      setErrorMessage('প্রশ্নটি ডিলিট নিশ্চিত করতে আবার ডিলিট বাটনে ক্লিক করুন।');
+      window.setTimeout(() => {
+        setPendingDeleteKey((prev) => (prev === key ? null : prev));
+      }, 6000);
+      return;
     }
+    setPendingDeleteKey(null);
+    setErrorMessage('');
+    const updated = suggestedQuestions.filter((_, i) => i !== index);
+    setSuggestedQuestions(updated);
   };
 
   // Toggle Question Active
@@ -316,12 +336,21 @@ export const AdminAiAssistant: React.FC<AdminAiAssistantProps> = ({
     setEditingFaq(null);
   };
 
-  // Delete FAQ
+  // Delete FAQ (two-click inline confirmation)
   const handleDeleteFaq = (index: number) => {
-    if (confirm('আপনি কি এই FAQ প্রশ্নটি মুছে ফেলতে চান?')) {
-      const updated = faqs.filter((_, i) => i !== index);
-      setFaqs(updated);
+    const key = `faq-${index}`;
+    if (pendingDeleteKey !== key) {
+      setPendingDeleteKey(key);
+      setErrorMessage('FAQ প্রশ্নটি ডিলিট নিশ্চিত করতে আবার ডিলিট বাটনে ক্লিক করুন।');
+      window.setTimeout(() => {
+        setPendingDeleteKey((prev) => (prev === key ? null : prev));
+      }, 6000);
+      return;
     }
+    setPendingDeleteKey(null);
+    setErrorMessage('');
+    const updated = faqs.filter((_, i) => i !== index);
+    setFaqs(updated);
   };
 
   // Toggle FAQ Active

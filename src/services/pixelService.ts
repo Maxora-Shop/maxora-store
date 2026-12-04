@@ -65,18 +65,39 @@ class PixelService {
       }
     }
 
-    // 4. Custom Head Injection (Safe script/tag injection)
+    // 4. Custom Head Verification Tags (strict allowlist; never inject raw HTML or scripts via innerHTML)
     if (settings.custom_head_code && settings.custom_head_code.trim()) {
       try {
-        const headScriptId = 'maxora-custom-head';
-        if (!document.getElementById(headScriptId)) {
-          const container = document.createElement('div');
-          container.id = headScriptId;
-          container.innerHTML = settings.custom_head_code;
-          document.head.appendChild(container);
+        const headMarkerId = 'maxora-custom-head';
+        if (!document.getElementById(headMarkerId) && typeof DOMParser !== 'undefined') {
+          const ALLOWED_META_NAMES = new Set([
+            'google-site-verification',
+            'facebook-domain-verification',
+            'p:domain_verify',
+            'msvalidate.01',
+            'yandex-verification',
+            'norton-safeweb-site-verification',
+          ]);
+
+          const parsed = new DOMParser().parseFromString(settings.custom_head_code, 'text/html');
+          const marker = document.createElement('meta');
+          marker.id = headMarkerId;
+          marker.setAttribute('name', 'maxora-verification-loaded');
+          marker.setAttribute('content', '1');
+          document.head.appendChild(marker);
+
+          parsed.querySelectorAll('meta[name][content]').forEach((node) => {
+            const name = (node.getAttribute('name') || '').trim().toLowerCase();
+            const content = (node.getAttribute('content') || '').trim();
+            if (!ALLOWED_META_NAMES.has(name) || !content || content.length > 256) return;
+            const metaEl = document.createElement('meta');
+            metaEl.setAttribute('name', name);
+            metaEl.setAttribute('content', content);
+            document.head.appendChild(metaEl);
+          });
         }
       } catch (e) {
-        console.warn('Custom head script error:', e);
+        console.warn('Custom head verification parse note:', e);
       }
     }
   }

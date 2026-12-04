@@ -1,15 +1,11 @@
-import fs from 'fs';
-import path from 'path';
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, getDocs, collection, setLogLevel } from 'firebase/firestore';
 import { INITIAL_CATEGORIES, INITIAL_SUBCATEGORIES } from '../data/initialData';
-import userProductsJson from '../data/userProducts.json';
-
-try {
-  setLogLevel('error');
-} catch (e) {}
 
 export const SITEMAP_BASE_URL = 'https://maxorabd.com';
+
+const WORKER_API_BASE = (
+  (typeof process !== 'undefined' && (process.env.CLOUDFLARE_API_URL || process.env.VITE_API_URL)) ||
+  'https://api.maxorabd.com'
+).replace(/\/+$/, '');
 
 function escapeXml(unsafe: string): string {
   if (!unsafe) return '';
@@ -36,35 +32,24 @@ export function cleanSlug(text: string): string {
 
 export function isPublicIndexableProduct(data: any): boolean {
   if (!data) return false;
-
-  // Active check: reject explicit 0, false, '0', 'false'
   if (data.active === 0 || data.active === false || data.active === '0' || data.active === 'false') {
     return false;
   }
-
-  // Status check: reject draft, inactive, archived, deleted, unpublished, hidden
   if (data.status) {
     const statusStr = String(data.status).trim().toLowerCase();
     if (['draft', 'inactive', 'archived', 'deleted', 'unpublished', 'hidden'].includes(statusStr)) {
       return false;
     }
   }
-
-  // Deletion flags
   if (data.deleted === true || data.deleted === 1 || data.deleted === '1' || data.is_deleted === true) {
     return false;
   }
-
-  // Explicit published flag
   if (data.published === false || data.published === 'false' || data.published === 0 || data.published === '0') {
     return false;
   }
-
-  // Must have a discernible title, name, slug, or ID
   if (!data.name && !data.title && !data.slug && !data.id) {
     return false;
   }
-
   return true;
 }
 
@@ -83,102 +68,42 @@ export function isPublicIndexableCategory(data: any): boolean {
 }
 
 /**
- * Connects directly to live Google Cloud Firestore and builds a 100% dynamic, future-proof XML Sitemap.
- * 
- * Guarantees:
- * 1. Firestore is the SOLE source of truth (no mock data, no static fallback, no hardcoded product list or count).
- * 2. Fully scales whether Firestore has 20, 30, 50, 100, or 1000+ products without requiring any code changes.
- * 3. Newly published products from the Admin Panel automatically appear immediately.
- * 4. Deleted or unpublished products are automatically excluded immediately without stale entries.
+ * Fetches live XML Sitemap from Cloudflare Worker D1 (/api/sitemap).
+ * Falls back cleanly to bundled catalog snapshot if Worker is unreachable.
  */
 export async function generateDynamicSitemapXml(baseUrl = SITEMAP_BASE_URL): Promise<string> {
-  const today = new Date().toISOString().split('T')[0];
-
-  let rawConfig: any = {};
-  const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(configPath)) {
-    try {
-      rawConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    } catch (e) {
-      console.warn('Failed to parse firebase-applet-config.json:', e);
-    }
-  }
-
-  const firebaseConfig = {
-    projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || rawConfig.projectId,
-    appId: process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || rawConfig.appId,
-    apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || rawConfig.apiKey,
-    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || process.env.FIREBASE_AUTH_DOMAIN || rawConfig.authDomain,
-    firestoreDatabaseId: process.env.VITE_FIRESTORE_DATABASE_ID || process.env.FIRESTORE_DATABASE_ID || rawConfig.firestoreDatabaseId,
-    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || rawConfig.storageBucket,
-    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || process.env.FIREBASE_MESSAGING_SENDER_ID || rawConfig.messagingSenderId,
-  };
-
-  const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-  const db = firebaseConfig.firestoreDatabaseId
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
-
-  const liveProducts: any[] = [];
-  const liveCategories: any[] = [];
-  const liveSubcategories: any[] = [];
-
-  // Directly query live Firestore collections with fallback to static dataset
   try {
-    const [prodsSnap, catsSnap, subsSnap] = await Promise.all([
-      getDocs(collection(db, 'products')),
-      getDocs(collection(db, 'categories')),
-      getDocs(collection(db, 'subcategories')),
-    ]);
-
-    prodsSnap.forEach((doc) => {
-      const data = doc.data();
-      if (isPublicIndexableProduct(data)) {
-        liveProducts.push({ ...data, id: String(data.id || doc.id) });
-      }
-    });
-
-    catsSnap.forEach((doc) => {
-      const data = doc.data();
-      if (isPublicIndexableCategory(data)) {
-        liveCategories.push({ ...data, id: String(data.id || doc.id) });
-      }
-    });
-
-    subsSnap.forEach((doc) => {
-      const data = doc.data();
-      if (isPublicIndexableCategory(data)) {
-        liveSubcategories.push({ ...data, id: String(data.id || doc.id) });
-      }
-    });
-  } catch (err: any) {
-    // Graceful offline/quota-exceeded fallback to user products and initial taxonomy
-    if (Array.isArray(userProductsJson)) {
-      userProductsJson.forEach((p: any) => {
-        if (isPublicIndexableProduct(p)) {
-          liveProducts.push(p);
-        }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${WORKER_API_BASE}/api/sitemap`, {
+        headers: { Accept: 'application/xml, text/xml;q=0.9' },
+        signal: controller.signal,
       });
-    }
-    if (Array.isArray(INITIAL_CATEGORIES)) {
-      INITIAL_CATEGORIES.forEach((c: any) => {
-        if (isPublicIndexableCategory(c)) {
-          liveCategories.push(c);
+      if (res.ok) {
+        const xml = await res.text();
+        if (xml && xml.includes('<urlset')) {
+          return xml;
         }
-      });
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    if (Array.isArray(INITIAL_SUBCATEGORIES)) {
-      INITIAL_SUBCATEGORIES.forEach((s: any) => {
-        if (isPublicIndexableCategory(s)) {
-          liveSubcategories.push(s);
-        }
-      });
-    }
+  } catch {
+    // Graceful offline fallback below
   }
 
-  // Dynamic Product XML URLs (Iterates over ALL eligible live products from Firestore)
+  const today = new Date().toISOString().split('T')[0];
+  const liveProducts: any[] = [];
+  const liveCategories = Array.isArray(INITIAL_CATEGORIES)
+    ? INITIAL_CATEGORIES.filter(isPublicIndexableCategory)
+    : [];
+  const liveSubcategories = Array.isArray(INITIAL_SUBCATEGORIES)
+    ? INITIAL_SUBCATEGORIES.filter(isPublicIndexableCategory)
+    : [];
+
   const productUrls = liveProducts
-    .map((p) => {
+    .map((p: any) => {
       const slug = cleanSlug(p.slug || p.name || String(p.id));
       if (!slug) return '';
       const rawDate = p.updated_at || p.created_at || today;
@@ -194,9 +119,8 @@ export async function generateDynamicSitemapXml(baseUrl = SITEMAP_BASE_URL): Pro
     .filter(Boolean)
     .join('\n');
 
-  // Dynamic Category XML URLs
   const categoryUrls = liveCategories
-    .map((c) => {
+    .map((c: any) => {
       const slug = cleanSlug(c.slug || c.name || c.id);
       if (!slug) return '';
       const rawDate = c.updated_at || c.created_at || today;
@@ -212,10 +136,9 @@ export async function generateDynamicSitemapXml(baseUrl = SITEMAP_BASE_URL): Pro
     .filter(Boolean)
     .join('\n');
 
-  // Dynamic Subcategory XML URLs
   const subcategoryUrls = liveSubcategories
-    .map((s) => {
-      const cat = liveCategories.find((c) => String(c.id) === String(s.category_id) || c.slug === s.category_slug);
+    .map((s: any) => {
+      const cat = liveCategories.find((c: any) => String(c.id) === String(s.category_id) || c.slug === s.category_slug);
       const catSlug = cleanSlug(cat?.slug || cat?.name || s.category_slug || s.category_name || s.category_id || '');
       const subSlug = cleanSlug(s.slug || s.name || s.id);
       if (!subSlug) return '';
@@ -242,6 +165,12 @@ export async function generateDynamicSitemapXml(baseUrl = SITEMAP_BASE_URL): Pro
     <lastmod>${escapeXml(today)}</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>${escapeXml(`${baseUrl}/about`)}</loc>
+    <lastmod>${escapeXml(today)}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
   </url>
   <url>
     <loc>${escapeXml(`${baseUrl}/track`)}</loc>

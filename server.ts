@@ -5,19 +5,12 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDoc, collection, getDocs, query, where, setDoc, deleteDoc, setLogLevel } from 'firebase/firestore';
 import { generateDynamicSitemapXml, invalidateSitemapCache } from './src/utils/sitemapGenerator';
 import { processAiChatMessage } from './src/server/aiChatCore';
 import { DEFAULT_HERO_BANNERS } from './src/data/initialData';
 import aboutRoutes, { initAboutDb } from './backend/routes/aboutRoutes';
 import paymentRoutes, { initPaymentDb } from './backend/routes/paymentRoutes';
 import { optimizeAndConvertToWebP } from './backend/utils/imageOptimizer';
-
-// Set Firestore log level to silent to prevent noisy internal quota backoff logs
-try {
-  setLogLevel('silent');
-} catch (e) {}
 
 // Suppress benign gRPC idle stream cancellation notices from unhandled warning stream
 process.on('warning', (warning) => {
@@ -69,92 +62,9 @@ app.use(express.static(path.join(process.cwd(), 'public'), {
 
 const PORT = 3000;
 
-const DEFAULT_FIREBASE_CONFIG = {
-  projectId: 'gen-lang-client-0786093112',
-  appId: '1:69433257808:web:fb4fbbe84e9a5188354655',
-  apiKey: 'AIzaSyCTbIx95MxDltN100CSrPA9e9J-YrdF3Gg',
-  authDomain: 'gen-lang-client-0786093112.firebaseapp.com',
-  firestoreDatabaseId: 'ai-studio-maxorapremiumonl-a712e7fa-09e4-41f4-9cfb-9515c7736ab5',
-  storageBucket: 'gen-lang-client-0786093112.firebasestorage.app',
-  messagingSenderId: '69433257808',
-};
-
-function getFirestoreInstance() {
-  let firebaseConfig = DEFAULT_FIREBASE_CONFIG;
-  const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(configPath)) {
-    try {
-      firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    } catch (e) {}
-  }
-  const fbApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-  return firebaseConfig.firestoreDatabaseId
-    ? getFirestore(fbApp, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(fbApp);
-}
-
-function isQuotaExceededError(err: any): boolean {
-  if (!err) return false;
-  const msg = (err.message || String(err)).toLowerCase();
-  const code = (err.code || '').toLowerCase();
-  return (
-    code === 'resource-exhausted' ||
-    code === 'resource_exhausted' ||
-    msg.includes('quota limit exceeded') ||
-    msg.includes('quota exceeded') ||
-    msg.includes('free daily read units') ||
-    msg.includes('free daily write units') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate-limit')
-  );
-}
-
-function cleanForFirestore(obj: any): any {
-  if (obj === null || obj === undefined) return null;
-  if (Array.isArray(obj)) {
-    return obj.map(cleanForFirestore).filter((item) => item !== undefined);
-  }
-  if (typeof obj === 'object') {
-    const cleaned: Record<string, any> = {};
-    for (const [key, val] of Object.entries(obj)) {
-      if (val !== undefined) {
-        cleaned[key] = cleanForFirestore(val);
-      }
-    }
-    return cleaned;
-  }
-  return obj;
-}
-
-const COOLDOWN_FILE = path.join(process.cwd(), '.firestore_cooldown');
-let firestoreQuotaCooldownUntil = 0;
-try {
-  if (fs.existsSync(COOLDOWN_FILE)) {
-    firestoreQuotaCooldownUntil = Number(fs.readFileSync(COOLDOWN_FILE, 'utf8') || 0);
-  }
-} catch {}
-let firestoreQuotaNoticeLogged = false;
-
-function isFirestoreQuotaCooldownActive(): boolean {
-  return Date.now() < firestoreQuotaCooldownUntil;
-}
-
-function handleFirestoreError(context: string, err: any) {
-  if (isQuotaExceededError(err)) {
-    firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
-    try {
-      fs.writeFileSync(COOLDOWN_FILE, String(firestoreQuotaCooldownUntil));
-    } catch {}
-    if (!firestoreQuotaNoticeLogged) {
-      firestoreQuotaNoticeLogged = true;
-      console.log(`[Firestore Notice] Free quota limit reached during ${context}. Operating seamlessly in server database mode until quota resets.`);
-    }
-    return;
-  }
-  const msg = err?.message || String(err);
-  if (!msg.includes('idle stream') && !msg.includes('CANCELLED')) {
-    console.warn(`${context} notice:`, msg);
-  }
+// Firestore has been retired — Maxora Shop BD runs exclusively on Cloudflare Workers + D1 + R2 (and local dev server DB).
+function handleFirestoreError(_context: string, _err: any) {
+  // No-op: Firestore removed
 }
 
 // Enable CORS for separate admin panel (e.g. maxora-admin.vercel.app or local dev)
@@ -987,17 +897,6 @@ app.post('/api/admin/change-password', async (req, res) => {
   saveDB();
   process.env.ADMIN_PASSWORD = newPassword;
 
-  // Sync to Firestore
-  try {
-    const firestore = getFirestoreInstance();
-    await setDoc(doc(firestore, 'settings', 'store_settings'), {
-      admin_password: newPassword,
-      updated_at: new Date().toISOString()
-    }, { merge: true });
-  } catch (e) {
-    console.warn('Sync changed password to Firestore note:', e);
-  }
-
   return res.json({
     success: true,
     message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে!'
@@ -1014,30 +913,6 @@ app.get('/api/settings', async (req, res) => {
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const firestoreDb = getFirestoreInstance();
-      const snap = await getDoc(doc(firestoreDb, 'settings', 'store_settings'));
-      if (snap.exists()) {
-        const fresh = snap.data();
-        if (fresh.free_delivery_enabled !== undefined) {
-          fresh.free_delivery_enabled = Boolean(fresh.free_delivery_enabled);
-        }
-        if (fresh.live_sales_popup_enabled !== undefined) {
-          fresh.live_sales_popup_enabled = Boolean(fresh.live_sales_popup_enabled);
-        }
-        const fsTime = new Date(fresh.updated_at || 0).getTime();
-        const serverTime = new Date(db.settings.updated_at || 0).getTime();
-        if (fsTime >= serverTime) {
-          db.settings = { ...db.settings, ...fresh };
-          saveDB();
-        }
-      }
-    } catch (e) {
-      handleFirestoreError('GET /api/settings sync', e);
-    }
-  }
-
   res.json({
     success: true,
     settings: db.settings
@@ -1050,93 +925,15 @@ app.get('/api/admin/settings', async (req, res) => {
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const firestoreDb = getFirestoreInstance();
-      const snap = await getDoc(doc(firestoreDb, 'settings', 'store_settings'));
-      if (snap.exists()) {
-        const fresh = snap.data();
-        if (fresh.free_delivery_enabled !== undefined) {
-          fresh.free_delivery_enabled = Boolean(fresh.free_delivery_enabled);
-        }
-        if (fresh.live_sales_popup_enabled !== undefined) {
-          fresh.live_sales_popup_enabled = Boolean(fresh.live_sales_popup_enabled);
-        }
-        const fsTime = new Date(fresh.updated_at || 0).getTime();
-        const serverTime = new Date(db.settings.updated_at || 0).getTime();
-        if (fsTime >= serverTime) {
-          db.settings = { ...db.settings, ...fresh };
-          saveDB();
-        }
-      }
-    } catch (e) {
-      handleFirestoreError('GET /api/admin/settings sync', e);
-    }
-  }
-
   res.json({
     success: true,
     settings: db.settings
   });
 });
 
-// GET /api/products (Public customer endpoint - strips buying_price for privacy)
-// Asynchronous Background Product Synchronization (Non-blocking)
-let lastBackgroundSync = 0;
-async function backgroundSyncProducts(force = false) {
-  if (isFirestoreQuotaCooldownActive()) return;
-  const now = Date.now();
-  if (!force && now - lastBackgroundSync < 60000) return;
-  lastBackgroundSync = now;
-
-  try {
-    const firestoreDb = getFirestoreInstance();
-    const snap = await getDocs(collection(firestoreDb, 'products'));
-    if (!snap.empty) {
-      const fsMap = new Map<string, any>();
-      snap.forEach((d) => {
-        const raw = d.data() || {};
-        const id = String(raw.id || d.id);
-        fsMap.set(id, {
-          ...raw,
-          id,
-          selling_price: Number(raw.selling_price || 0),
-          discount: Number(raw.discount || 0),
-          final_price: Math.max(0, Number(raw.selling_price || 0) - Number(raw.discount || 0)),
-          stock: Number(raw.stock !== undefined ? raw.stock : 0),
-          active: raw.active !== undefined && (raw.active === 0 || raw.active === false || String(raw.active) === '0') ? 0 : 1,
-          images: Array.isArray(raw.images) && raw.images.length > 0 ? raw.images : (raw.image_url ? [raw.image_url] : [])
-        });
-      });
-
-      let hasChanges = false;
-      db.products = db.products.map((p) => {
-        const fsProd = fsMap.get(String(p.id));
-        if (!fsProd) return p;
-        const fsTime = new Date(fsProd.updated_at || fsProd.created_at || 0).getTime();
-        const serverTime = new Date(p.updated_at || p.created_at || 0).getTime();
-        if (fsTime > serverTime) {
-          hasChanges = true;
-          return fsProd;
-        }
-        return p;
-      });
-
-      fsMap.forEach((fsProd, id) => {
-        if (!db.products.some((p) => String(p.id) === id)) {
-          db.products.push(fsProd);
-          hasChanges = true;
-        }
-      });
-
-      if (hasChanges) {
-        saveDB();
-        productIndexer.rebuild(db.products);
-      }
-    }
-  } catch (e) {
-    handleFirestoreError('backgroundSyncProducts', e);
-  }
+// Legacy Firestore background sync retired (Cloudflare D1 is authoritative)
+async function backgroundSyncProducts(_force = false) {
+  return;
 }
 
 // GET /api/products (Public customer endpoint - Live Sub-millisecond < 1ms real-time response)
@@ -1435,22 +1232,6 @@ app.get('/api/product-image/:id', async (req, res) => {
   if (productId.startsWith('img-')) {
     if (db.uploaded_images && db.uploaded_images[productId]?.data_url) {
       rawImage = db.uploaded_images[productId].data_url;
-    }
-    if (!rawImage && !isFirestoreQuotaCooldownActive()) {
-      try {
-        const firestoreDb = getFirestoreInstance();
-        const imgDoc = await getDoc(doc(firestoreDb, 'uploaded_images', productId));
-        if (imgDoc.exists()) {
-          const imgData = imgDoc.data();
-          if (imgData.data_url) {
-            rawImage = imgData.data_url;
-            if (!db.uploaded_images) db.uploaded_images = {};
-            db.uploaded_images[productId] = imgData;
-          }
-        }
-      } catch (e) {
-        handleFirestoreError('Firestore uploaded_images lookup', e);
-      }
     }
   }
 
@@ -2016,32 +1797,6 @@ app.post('/api/orders', async (req, res) => {
 
     saveDB();
 
-    // Mirror to Cloud Firestore if quota is available without delaying HTTP response
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        const fDb = getFirestoreInstance();
-        if (fDb) {
-          const firestoreOrder = cleanForFirestore({
-            ...orderRecord,
-            customer_phone: custPhone,
-            total_amount: orderRecord.total,
-            order_status: orderRecord.status,
-            items: db.order_items.filter(i => i.order_id === oId)
-          });
-          await Promise.race([
-            setDoc(doc(fDb, 'orders', oId), firestoreOrder, { merge: true }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore write timeout')), 8000))
-          ])
-            .then(() => console.log(`[SERVER_ORDERS_FIRESTORE_SUCCESS] Order ${oId} written to Firestore`))
-            .catch((e: any) => {
-              handleFirestoreError('Server orders sync mirror', e);
-            });
-        }
-      } catch (e: any) {
-        handleFirestoreError('Server orders sync mirror instance', e);
-      }
-    }
-
     return res.status(201).json({
       success: true,
       message: "Order synchronized successfully.",
@@ -2229,29 +1984,6 @@ app.post('/api/orders', async (req, res) => {
     ...newOrder,
     items: db.order_items.filter(i => i.order_id === orderId)
   };
-
-  // Mirror to Firestore in background
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const fDb = getFirestoreInstance();
-      if (fDb) {
-        const firestoreOrder = cleanForFirestore({
-          ...fullOrderResponse,
-          customer_phone: body.phone,
-          total_amount: total,
-          order_status: 'Pending'
-        });
-        await Promise.race([
-          setDoc(doc(fDb, 'orders', orderId), firestoreOrder, { merge: true }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore write timeout')), 8000))
-        ])
-          .then(() => console.log(`[SERVER_ORDERS_FIRESTORE_SUCCESS] Order ${orderId} written to Firestore`))
-          .catch((err) => {
-            handleFirestoreError('Mirror standard order checkout', err);
-          });
-      }
-    } catch (e) {}
-  }
 
   res.status(201).json({
     success: true,
@@ -2919,18 +2651,6 @@ app.post(['/api/admin/products', '/api/products'], requireAdmin, (req, res) => {
   invalidateSitemapCache();
   broadcastSync('products');
 
-  // Mirror to Cloud Firestore if quota is available
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const firestoreDb = getFirestoreInstance();
-      setDoc(doc(firestoreDb, 'products', productId), cleanForFirestore(newProduct), { merge: true }).catch((err) => {
-        handleFirestoreError('Mirror addProduct to Firestore', err);
-      });
-    } catch (err) {
-      handleFirestoreError('Mirror addProduct to Firestore init', err);
-    }
-  }
-
   res.status(201).json({
     success: true,
     message: "Product added successfully.",
@@ -3018,18 +2738,6 @@ app.put(['/api/admin/products/:id', '/api/products/:id'], requireAdmin, (req, re
   invalidateSitemapCache();
   broadcastSync('products');
 
-  // Mirror update to Cloud Firestore if quota is available
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const firestoreDb = getFirestoreInstance();
-      setDoc(doc(firestoreDb, 'products', String(db.products[pIndex].id)), cleanForFirestore(db.products[pIndex]), { merge: true }).catch((err) => {
-        handleFirestoreError('Mirror updateProduct to Firestore', err);
-      });
-    } catch (err) {
-      handleFirestoreError('Mirror updateProduct to Firestore init', err);
-    }
-  }
-
   res.json({
     success: true,
     message: "Product updated successfully.",
@@ -3057,69 +2765,11 @@ app.delete(['/api/admin/products/:id', '/api/products/:id'], requireAdmin, (req,
     success: true,
     message: "Product deleted successfully."
   });
-
-  // Mirror delete to Firestore in background without blocking response
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const firestoreDb = getFirestoreInstance();
-      deleteDoc(doc(firestoreDb, 'products', productId)).catch((fsErr) => {
-        handleFirestoreError('Firestore product delete mirror', fsErr);
-      });
-    } catch (err) {
-      handleFirestoreError('Firestore product delete instance', err);
-    }
-  }
 });
 
 // GET /api/admin/orders
 app.get('/api/admin/orders', requireAdmin, async (req, res) => {
   const status = req.query.status as string;
-
-  // Sync from Firestore so any direct client orders are included in server memory
-  try {
-    const fDb = getFirestoreInstance();
-    if (fDb) {
-      const snap = await getDocs(collection(fDb, 'orders'));
-      snap.forEach((d) => {
-        const o = d.data() as any;
-        const oId = String(o.id || d.id);
-        const existingIdx = db.orders.findIndex((item) => item.id === oId || item.order_number === o.order_number);
-        if (existingIdx === -1) {
-          db.orders.unshift({
-            id: oId,
-            order_number: o.order_number || `MX-${oId.slice(-6)}`,
-            customer_id: o.customer_id || '',
-            customer_name: o.customer_name || 'Customer',
-            phone: o.phone || o.customer_phone || '',
-            alt_phone: o.alt_phone || '',
-            email: o.email || '',
-            district: o.district || '',
-            area: o.area || '',
-            address: o.address || '',
-            delivery_area: o.delivery_area || 'inside_dhaka',
-            delivery_charge: Number(o.delivery_charge || 0),
-            subtotal: Number(o.subtotal || 0),
-            total: Number(o.total || o.total_amount || 0),
-            status: o.status || o.order_status || 'Pending',
-            payment_method: o.payment_method || 'Cash on Delivery',
-            note: o.note || '',
-            created_at: o.created_at || new Date().toISOString(),
-            updated_at: o.updated_at || new Date().toISOString(),
-          });
-          if (Array.isArray(o.items)) {
-            for (const it of o.items) {
-              db.order_items.push({
-                ...it,
-                order_id: oId,
-              });
-            }
-          }
-        }
-      });
-    }
-  } catch (fsErr) {
-    // Continue with in-memory orders if Firestore read has an issue
-  }
 
   let list = [...db.orders];
   if (status) {
@@ -3323,14 +2973,6 @@ app.post('/api/admin/courier/assign', requireAdmin, (req, res) => {
   saveDB();
   broadcastSync('orders');
 
-  // Mirror update to Firestore
-  if (!isFirestoreQuotaCooldownActive()) {
-    try {
-      const fDb = getFirestoreInstance();
-      setDoc(doc(fDb, 'orders', String(db.orders[oIndex].id)), cleanForFirestore(db.orders[oIndex]), { merge: true }).catch(() => {});
-    } catch {}
-  }
-
   res.json({
     success: true,
     message: `Order successfully assigned to ${cName}.`,
@@ -3441,14 +3083,6 @@ app.post('/api/admin/courier/steadfast/book', requireAdmin, async (req, res) => 
 
     saveDB();
     broadcastSync('orders');
-
-    // Mirror to Firestore
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        const fDb = getFirestoreInstance();
-        setDoc(doc(fDb, 'orders', String(db.orders[oIndex].id)), cleanForFirestore(db.orders[oIndex]), { merge: true }).catch(() => {});
-      } catch {}
-    }
 
     return res.json({
       success: true,
@@ -3619,14 +3253,6 @@ app.post('/api/admin/courier/pathao/book', requireAdmin, async (req, res) => {
     saveDB();
     broadcastSync('orders');
 
-    // Mirror to Firestore
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        const fDb = getFirestoreInstance();
-        setDoc(doc(fDb, 'orders', String(db.orders[oIndex].id)), cleanForFirestore(db.orders[oIndex]), { merge: true }).catch(() => {});
-      } catch {}
-    }
-
     return res.json({
       success: true,
       message: `Pathao-তে পার্সেল সফলভাবে বুক হয়েছে! কনসাইনমেন্ট আইডি: ${consignmentId}`,
@@ -3768,23 +3394,13 @@ const handleSaveSettingsRoute = async (req: express.Request, res: express.Respon
     message: "Settings saved successfully.",
     settings: db.settings
   });
-
-  // Mirror to Firestore in background without delaying HTTP response
-  try {
-    const firestoreDb = getFirestoreInstance();
-    setDoc(doc(firestoreDb, 'settings', 'store_settings'), cleanForFirestore(db.settings), { merge: true }).catch((fsErr) => {
-      console.warn('Firestore settings mirror note:', fsErr?.message || fsErr);
-    });
-  } catch (err) {
-    console.warn('Firestore settings instance note:', err);
-  }
 };
 
-// Route bindings for Admin & Public Settings persistence
+// Route bindings for Admin & Public Settings persistence (admin auth required)
 app.put('/api/admin/settings', requireAdmin, handleSaveSettingsRoute);
 app.post('/api/admin/settings', requireAdmin, handleSaveSettingsRoute);
-app.put('/api/settings', handleSaveSettingsRoute);
-app.post('/api/settings', handleSaveSettingsRoute);
+app.put('/api/settings', requireAdmin, handleSaveSettingsRoute);
+app.post('/api/settings', requireAdmin, handleSaveSettingsRoute);
 
 // GET /api/categories
 app.get('/api/categories', (req, res) => {
@@ -4093,7 +3709,7 @@ ${productUrls}
 </urlset>`;
 }
 
-// GET /sitemap.xml (Dynamic Google XML Sitemap from live Firestore)
+// GET /sitemap.xml (Dynamic Google XML Sitemap from Cloudflare D1)
 app.get(['/sitemap.xml', '/api/sitemap.xml'], async (req, res) => {
   const baseUrl = 'https://maxorabd.com';
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true' || req.headers['cache-control'] === 'no-cache';
@@ -4101,10 +3717,9 @@ app.get(['/sitemap.xml', '/api/sitemap.xml'], async (req, res) => {
     const sitemap = await generateDynamicSitemapXml(baseUrl, forceRefresh);
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
-    res.setHeader('X-Sitemap-Source', 'dynamic-firestore');
+    res.setHeader('X-Sitemap-Source', 'cloudflare-d1');
     res.send(sitemap);
   } catch (error) {
-    handleFirestoreError('Dynamic Firestore sitemap', error);
     const fallbackSitemap = buildDynamicSitemap(baseUrl);
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
@@ -4126,56 +3741,11 @@ function cleanSlug(text: string): string {
 }
 
 async function syncFirestoreProducts() {
-  if (isFirestoreQuotaCooldownActive()) return;
-  try {
-    const firestoreDb = getFirestoreInstance();
-    const snap = await getDocs(collection(firestoreDb, 'products'));
-    if (!snap.empty) {
-      const fsMap = new Map<string, any>();
-      snap.forEach(d => {
-        const rawData = (d.data() || {}) as any;
-        const data: any = { ...rawData, id: String(rawData.id || d.id) };
-        fsMap.set(String(data.id), data);
-        if (data.sku) fsMap.set(String(data.sku), data);
-        if (data.slug) fsMap.set(String(data.slug), data);
-      });
-
-      // Update existing local products with Firestore versions, and add any new products
-      const updatedList: any[] = [];
-      const seenIds = new Set<string>();
-
-      // First keep all Firestore products
-      snap.forEach(d => {
-        const rawData = (d.data() || {}) as any;
-        const data: any = { ...rawData, id: String(rawData.id || d.id) };
-        if (!seenIds.has(data.id)) {
-          seenIds.add(data.id);
-          updatedList.push(data);
-        }
-      });
-
-      // When Firestore has authoritative products, db.products matches Firestore exactly
-      db.products = updatedList;
-      saveDB();
-    }
-  } catch (err) {
-    handleFirestoreError('Sync products from Firestore', err);
-  }
+  return;
 }
 
 async function syncFirestoreSettings() {
-  if (isFirestoreQuotaCooldownActive()) return;
-  try {
-    const firestoreDb = getFirestoreInstance();
-    const snap = await getDoc(doc(firestoreDb, 'settings', 'store_settings'));
-    if (snap.exists()) {
-      const freshSettings = snap.data();
-      db.settings = { ...db.settings, ...freshSettings };
-      saveDB();
-    }
-  } catch (err) {
-    handleFirestoreError('Sync settings from Firestore', err);
-  }
+  return;
 }
 
 async function getProductByIdOrSlug(idOrSlug: string): Promise<any | null> {
@@ -4186,7 +3756,7 @@ async function getProductByIdOrSlug(idOrSlug: string): Promise<any | null> {
   });
   if (p) return p;
 
-  // Check static default products as well (zero read cost)
+  // Check static default products as well
   if (Array.isArray(defaultProducts)) {
     const def = defaultProducts.find((prod: any) => {
       const pSlug = cleanSlug(prod.slug || prod.name || String(prod.id));
@@ -4198,39 +3768,6 @@ async function getProductByIdOrSlug(idOrSlug: string): Promise<any | null> {
     }
   }
 
-  // If quota cooldown is currently active, avoid making failing network roundtrips
-  if (isFirestoreQuotaCooldownActive()) {
-    return null;
-  }
-
-  // Try direct Firestore lookup
-  try {
-    const firestoreDb = getFirestoreInstance();
-    const directSnap = await getDoc(doc(firestoreDb, 'products', idOrSlug));
-    if (directSnap.exists()) {
-      const data = { ...directSnap.data(), id: String(directSnap.data().id || directSnap.id) };
-      const idx = db.products.findIndex(x => x.id === data.id);
-      if (idx >= 0) db.products[idx] = data;
-      else db.products.push(data);
-      return data;
-    }
-
-    const qSnap = await getDocs(query(collection(firestoreDb, 'products'), where('id', '==', idOrSlug)));
-    if (!qSnap.empty) {
-      const data = { ...qSnap.docs[0].data(), id: String(qSnap.docs[0].data().id || qSnap.docs[0].id) };
-      db.products.push(data);
-      return data;
-    }
-
-    const qSlugSnap = await getDocs(query(collection(firestoreDb, 'products'), where('slug', '==', idOrSlug)));
-    if (!qSlugSnap.empty) {
-      const data = { ...qSlugSnap.docs[0].data(), id: String(qSlugSnap.docs[0].data().id || qSlugSnap.docs[0].id) };
-      db.products.push(data);
-      return data;
-    }
-  } catch (err) {
-    handleFirestoreError('Firestore single product lookup', err);
-  }
   return null;
 }
 

@@ -3,21 +3,7 @@ import { INITIAL_SETTINGS, INITIAL_PRODUCTS, INITIAL_ORDERS, INITIAL_CUSTOMERS, 
 import { reconcileCategories, reconcileSubCategories } from '../utils/categoryCompatibility';
 import { generateSlug, getProductSlug } from '../utils/seo';
 import { matchesTaxonomyField } from '../utils/taxonomy';
-import { db } from '../firebase';
-import {
-  collection,
-  doc,
-  getDocs,
-  getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  orderBy,
-  where,
-  onSnapshot,
-  writeBatch,
-} from 'firebase/firestore';
+import { resolveAdminApiBase } from '../utils/apiBase';
 
 const SETTINGS_KEY = 'maxora_settings_v1';
 const PRODUCTS_KEY = 'maxora_products_v1';
@@ -500,18 +486,7 @@ function registerNetworkSyncListeners() {
 // Start network listeners
 initRealtimeFirestoreListeners();
 
-// Check if online API is reachable
-const isInternalHost = typeof window !== 'undefined' && (
-  (window.location?.hostname || '').includes('run.app') || 
-  window.location?.hostname === 'localhost' || 
-  window.location?.hostname === '127.0.0.1'
-);
-
-const API_BASE = (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_URL) 
-  ? String((import.meta as any).env.VITE_API_URL).replace(/\/$/, '') 
-  : isInternalHost
-    ? '' 
-    : '';
+const API_BASE = resolveAdminApiBase();
 
 function getAuthHeaders(adminPassword?: string): Record<string, string> {
   // Legacy password arguments are intentionally ignored.
@@ -564,134 +539,14 @@ async function tryApi<T>(url: string, options?: RequestInit & { timeoutMs?: numb
   }
 }
 
-// Guaranteed Firestore products query that times out after timeoutMs rather than hanging indefinitely
-async function fetchFirestoreProductsWithTimeout(timeoutMs = 12000): Promise<{ data: any; id: string }[]> {
-  let timer: any;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`Firestore getProducts query timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    const snap = await Promise.race([
-      getDocs(collection(db, 'products')),
-      timeoutPromise,
-    ]);
-    const docs: { data: any; id: string }[] = [];
-    if (snap && !snap.empty) {
-      snap.forEach((d) => docs.push({ data: d.data(), id: d.id }));
-    }
-    return docs;
-  } catch (err) {
-    handleStoreFirestoreError('Firestore getProducts', err);
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
+// Legacy Firestore helpers retired — Maxora Shop BD runs 100% on Cloudflare Workers + D1 + R2.
+async function fetchFirestoreProductsWithTimeout(_timeoutMs = 12000): Promise<{ data: any; id: string }[]> {
+  return [];
 }
 
-// Seed initial products and multi-tier taxonomy to Firestore if empty
-let isSeeding = false;
 export async function seedInitialDataIfNeeded() {
-  if (typeof window !== 'undefined' && localStorage.getItem('maxora_db_seeded_v3') === 'true') {
-    return;
-  }
-  if (isSeeding || isClientQuotaCooldownActive()) return;
-  isSeeding = true;
-  try {
-    // 1. Seed Products if empty
-    const prodSnap = await getDocs(collection(db, 'products'));
-    if (prodSnap.empty) {
-      const batch = writeBatch(db);
-      for (const p of INITIAL_PRODUCTS) {
-        const ref = doc(db, 'products', String(p.id));
-        batch.set(ref, p);
-      }
-      await batch.commit();
-      console.log('Seeded initial products to Firestore');
-      const local = getLocal<Product[]>(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      if (!local || local.length === 0) {
-        setLocal(PRODUCTS_KEY, INITIAL_PRODUCTS);
-      }
-      notifyProductsChanged();
-    }
-
-    // 2. Seed Categories if empty
-    const catSnap = await getDocs(collection(db, 'categories'));
-    if (catSnap.empty) {
-      const batch = writeBatch(db);
-      for (const c of INITIAL_CATEGORIES) {
-        const ref = doc(db, 'categories', c.id);
-        batch.set(ref, c);
-      }
-      await batch.commit();
-      console.log('Seeded initial categories to Firestore');
-      setLocal(CATEGORIES_KEY, INITIAL_CATEGORIES);
-      notifyCategoriesChanged();
-    }
-
-    // 3. Seed Subcategories if empty
-    const subSnap = await getDocs(collection(db, 'subcategories'));
-    if (subSnap.empty) {
-      const batch = writeBatch(db);
-      for (const s of INITIAL_SUBCATEGORIES) {
-        const ref = doc(db, 'subcategories', s.id);
-        batch.set(ref, s);
-      }
-      await batch.commit();
-      console.log('Seeded initial subcategories to Firestore');
-      setLocal(SUBCATEGORIES_KEY, INITIAL_SUBCATEGORIES);
-      notifySubCategoriesChanged();
-    }
-
-    // Product Types and Child Categories are managed by Cloudflare D1.
-
-    // 6. Seed Reviews if empty
-    const revSnap = await getDocs(collection(db, 'reviews'));
-    if (revSnap.empty) {
-      const batch = writeBatch(db);
-      for (const r of INITIAL_REVIEWS) {
-        const ref = doc(db, 'reviews', String(r.id));
-        batch.set(ref, r);
-      }
-      await batch.commit();
-      console.log('Seeded initial reviews to Firestore');
-      setLocal(REVIEWS_KEY, INITIAL_REVIEWS);
-      notifyReviewsChanged();
-    }
-
-    // 7. Seed Brands if empty
-    const brandSnap = await getDocs(collection(db, 'brands'));
-    if (brandSnap.empty) {
-      const batch = writeBatch(db);
-      for (const b of INITIAL_BRANDS) {
-        const ref = doc(db, 'brands', b.id);
-        batch.set(ref, b);
-      }
-      await batch.commit();
-      console.log('Seeded initial brands to Firestore');
-      setLocal(BRANDS_KEY, INITIAL_BRANDS);
-      notifyBrandsChanged();
-    }
-
-    // 8. Store Settings
-    const settingsDoc = await getDoc(doc(db, 'settings', 'store_settings'));
-    if (!settingsDoc.exists()) {
-      await setDoc(doc(db, 'settings', 'store_settings'), { ...INITIAL_SETTINGS, seeded_v1: true }, { merge: true });
-    }
-
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('maxora_db_seeded_v3', 'true');
-    }
-  } catch (e) {
-    handleStoreFirestoreError('Firestore seeding check', e);
-  } finally {
-    isSeeding = false;
-  }
+  return;
 }
-
-// Seed in background
-seedInitialDataIfNeeded();
 
 export const storeService = {
   // Synchronous Cache Getters for zero-flicker instant hydration
@@ -1514,8 +1369,6 @@ export const storeService = {
     const orderItems: OrderItem[] = [];
     const orderId = `ord-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`;
 
-    const stockUpdatePromises: Promise<any>[] = [];
-
     for (const item of orderPayload.items) {
       const prod = products.find((p) => String(p.id) === String(item.product_id));
       const qty = Math.max(1, Number(item.quantity || 1));
@@ -1554,16 +1407,6 @@ export const storeService = {
       if (prod) {
         prod.stock = Math.max(0, Number(prod.stock || 0) - qty);
         prod.sold_count = (Number(prod.sold_count) || 0) + qty;
-        if (db && !isClientQuotaCooldownActive()) {
-          // update stock and sold_count in Firestore
-          stockUpdatePromises.push(
-            setDoc(
-              doc(db, 'products', String(prod.id)),
-              { stock: prod.stock, sold_count: prod.sold_count, updated_at: new Date().toISOString() },
-              { merge: true }
-            ).catch((e) => handleStoreFirestoreError('Stock update', e))
-          );
-        }
       }
     }
     setLocal(PRODUCTS_KEY, products);
@@ -1649,103 +1492,47 @@ export const storeService = {
 
     console.log(`[ORDER_CREATE_START] id=${orderId} order_number=${orderNo} phone=${orderPayload.phone} total=${total}`);
 
-    // Authoritative clean object for Firestore
-    const firestoreOrder = cleanForFirestore({
-      ...newOrder,
-      customer_phone: orderPayload.phone || '',
-      total_amount: total,
-      order_status: 'Pending',
-    });
-    const firestoreCustomer = cleanForFirestore(customerData);
-
-    let firestorePersisted = false;
+    // Authoritative Cloudflare D1 persistence via Worker API
+    let persisted = false;
     let persistenceError: any = null;
 
-    // ATTEMPT 1: Authoritative Direct Firestore write
-    if (db && !isClientQuotaCooldownActive()) {
-      try {
-        await Promise.race([
-          setDoc(doc(db, 'orders', orderId), firestoreOrder, { merge: true }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore network write timeout (9s)')), 9000)
-          ),
-        ]);
-        firestorePersisted = true;
-        console.log(`[ORDER_CREATE_SUCCESS] Direct Firestore persistence confirmed for order ${orderId} (${orderNo})`);
+    try {
+      const fullOrderSyncPayload = {
+        ...orderPayload,
+        order: newOrder,
+        id: orderId,
+        order_number: orderNo,
+        items: orderItems,
+        total,
+        subtotal,
+        delivery_charge: deliveryCharge,
+      };
+      const apiRes = await tryApi<{ success: boolean; message?: string; order?: any; error?: string }>('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fullOrderSyncPayload),
+        timeoutMs: 12000,
+      });
 
-        // Asynchronously mirror order to server database in background without blocking customer UI
-        tryApi('/api/orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...orderPayload,
-            order: newOrder,
-            id: orderId,
-            order_number: orderNo,
-            items: orderItems,
-            total,
-            subtotal,
-            delivery_charge: deliveryCharge,
-          }),
-          timeoutMs: 8000,
-        }).catch(() => {});
-      } catch (directErr: any) {
-        persistenceError = directErr;
-        handleStoreFirestoreError('Direct order write', directErr);
-        console.warn(`[ORDER_CREATE_DIRECT_WARN] Direct Firestore write note for ${orderId}:`, directErr?.message || directErr);
+      if (apiRes.success && (apiRes.data?.success || apiRes.data?.order)) {
+        persisted = true;
+        console.log(`[ORDER_CREATE_SUCCESS] Cloudflare D1 persistence confirmed for order ${orderId} (${orderNo})`);
+      } else {
+        persistenceError = new Error(apiRes.data?.error || apiRes.error || 'Server order endpoint rejected order');
       }
+    } catch (apiErr: any) {
+      persistenceError = apiErr;
+      console.warn(`[ORDER_CREATE_API_WARN] Server API error for ${orderId}:`, apiErr?.message || apiErr);
     }
 
-    // ATTEMPT 2: Server API Proxy to Firestore & Server Database (mirrored if client direct write encountered network/quota barrier)
-    if (!firestorePersisted) {
-      try {
-        const fullOrderSyncPayload = {
-          ...orderPayload,
-          order: newOrder,
-          id: orderId,
-          order_number: orderNo,
-          items: orderItems,
-          total,
-          subtotal,
-          delivery_charge: deliveryCharge,
-        };
-        const apiRes = await tryApi<{ success: boolean; message?: string; order?: any; error?: string }>('/api/orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(fullOrderSyncPayload),
-          timeoutMs: 10000,
-        });
-
-        if (apiRes.success && (apiRes.data?.success || apiRes.data?.order)) {
-          firestorePersisted = true;
-          console.log(`[ORDER_CREATE_SUCCESS] Server database persistence confirmed for order ${orderId} (${orderNo})`);
-        } else {
-          persistenceError = new Error(apiRes.data?.error || apiRes.error || 'Server order endpoint rejected order');
-        }
-      } catch (apiErr: any) {
-        persistenceError = apiErr;
-        console.warn(`[ORDER_CREATE_API_WARN] Server API fallback error for ${orderId}:`, apiErr?.message || apiErr);
-      }
-    }
-
-    // STRICT PERSISTENCE GATE:
-    // Every successful customer order must be persisted in Firestore BEFORE the customer is told that the order was successfully placed.
-    if (!firestorePersisted) {
-      console.error(`[ORDER_CREATE_FAILED] Order ${orderId} (${orderNo}) could not be written to Firestore:`, persistenceError?.message || persistenceError);
+    if (!persisted) {
+      console.error(`[ORDER_CREATE_FAILED] Order ${orderId} (${orderNo}) could not be written to Cloudflare D1:`, persistenceError?.message || persistenceError);
       return {
         success: false,
         error:
           'অর্ডারটি ডেটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন। (Order could not be saved to server database. Please check connection and try again.)',
       };
     }
-
-    // Secondary non-blocking updates (customer record & stock count in Firestore)
-    try {
-      if (db && !isClientQuotaCooldownActive()) {
-        setDoc(doc(db, 'customers', customerId), firestoreCustomer, { merge: true }).catch((e) => handleStoreFirestoreError('Customer write', e));
-        Promise.all(stockUpdatePromises).catch(() => {});
-      }
-    } catch {}
 
     // Update local cache so customer device immediately sees their own order
     const orders = getLocal<Order[]>(ORDERS_KEY, INITIAL_ORDERS);
@@ -1778,29 +1565,9 @@ export const storeService = {
   async trackOrder(queryStr: string): Promise<{ success: boolean; order?: Order; error?: string }> {
     const q = queryStr.trim().toLowerCase();
 
-    // 1. Query from Firestore
-    try {
-      const snap = await getDocs(collection(db, 'orders'));
-      let foundOrder: Order | undefined;
-      snap.forEach((d) => {
-        const o = d.data() as Order;
-        if (
-          o.order_number?.toLowerCase() === q ||
-          o.phone?.toLowerCase() === q ||
-          String(o.id).toLowerCase() === q
-        ) {
-          foundOrder = o;
-        }
-      });
-      if (foundOrder) {
-        return { success: true, order: foundOrder };
-      }
-    } catch (e) {
-      console.warn('Firestore trackOrder error:', e);
-    }
-
     const apiResult = await tryApi<{ success: boolean; order?: Order; error?: string }>(
-      `/api/orders/track/${encodeURIComponent(queryStr.trim())}`
+      `/api/orders/track/${encodeURIComponent(queryStr.trim())}`,
+      { timeoutMs: 10000 }
     );
 
     if (apiResult.success && apiResult.data?.order) {
@@ -2163,7 +1930,7 @@ export const storeService = {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void poll();
       }
-    }, 15000);
+    }, 45000);
 
     return () => {
       isUnsubscribed = true;
@@ -2214,21 +1981,7 @@ export const storeService = {
       return (cleanPhone && cPhone === cleanPhone) || (cEmail && cEmail === cleanQuery.toLowerCase());
     });
 
-    // If not found in memory, try Firestore direct lookup
-    if (!found) {
-      try {
-        if (cleanPhone) {
-          const custDoc = await getDoc(doc(db, 'customers', `cust-${cleanPhone}`));
-          if (custDoc.exists()) {
-            found = custDoc.data() as Customer;
-          }
-        }
-      } catch (e) {
-        console.warn('Firestore direct customer lookup error:', e);
-      }
-    }
-
-    // Also check backend API if available
+    // Check Cloudflare Worker backend API if not found locally
     if (!found) {
       try {
         const apiRes = await tryApi<{ success: boolean; customer?: Customer; error?: string }>('/api/customer/login', {
@@ -2261,15 +2014,9 @@ export const storeService = {
           created_at: matchingOrder.created_at || new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
-        // Persist to local & Firestore
         const customersList = getLocal<Customer[]>(CUSTOMERS_KEY, INITIAL_CUSTOMERS);
         customersList.push(found);
         setLocal(CUSTOMERS_KEY, customersList);
-        try {
-          await setDoc(doc(db, 'customers', found.id), cleanForFirestore(found), { merge: true });
-        } catch {
-          // ignore
-        }
       } else {
         return {
           success: false,
@@ -2330,13 +2077,6 @@ export const storeService = {
       updated_at: new Date().toISOString(),
     };
 
-    // Save to Firestore
-    try {
-      await setDoc(doc(db, 'customers', customerId), cleanForFirestore(newCustomer), { merge: true });
-    } catch (e) {
-      console.warn('Firestore customerRegister error:', e);
-    }
-
     // Save locally
     const customers = getLocal<Customer[]>(CUSTOMERS_KEY, INITIAL_CUSTOMERS);
     const existingIdx = customers.findIndex((c) => c.id === customerId || c.phone === phone);
@@ -2347,7 +2087,7 @@ export const storeService = {
     }
     setLocal(CUSTOMERS_KEY, customers);
 
-    // Call backend API if running
+    // Sync to Cloudflare Worker backend API
     tryApi<{ success: boolean; customer: Customer }>('/api/customer/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2386,14 +2126,7 @@ export const storeService = {
       this.setCurrentCustomer(updated);
     }
 
-    // Sync to Firestore
-    try {
-      await setDoc(doc(db, 'customers', customerId), cleanForFirestore(updated), { merge: true });
-    } catch (e) {
-      console.warn('Firestore updateCustomerProfile error:', e);
-    }
-
-    // Sync to API
+    // Sync to Cloudflare Worker backend API
     tryApi('/api/customer/profile', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -2423,66 +2156,137 @@ export const storeService = {
   },
 
   async getDashboardTotals(adminPassword?: string): Promise<DashboardTotals> {
-    // 1. Try REST API for full aggregated stats including live traffic
+    // 1. Try REST API for full aggregated stats
     try {
       const apiResult = await tryApi<{ success: boolean; totals: DashboardTotals }>('/api/admin/dashboard', {
         headers: getAuthHeaders(adminPassword),
       });
       if (apiResult.success && apiResult.data?.totals) {
-        return apiResult.data.totals;
+        const t = apiResult.data.totals;
+        const normalizedProfit = Number(t.estimated_profit ?? t.profit ?? Math.max(0, Number(t.total_sales || 0) - Number(t.total_expenses || 0)));
+        return {
+          ...t,
+          profit: normalizedProfit,
+          estimated_profit: normalizedProfit,
+          status_distribution: t.status_distribution || {
+            pending: Number(t.pending || 0),
+            confirmed: Number(t.confirmed || 0),
+            processing: Number(t.processing || 0),
+            shipped: Number(t.shipped || 0),
+            delivered: Number(t.delivered || 0),
+            cancelled: Number(t.cancelled || 0),
+            returned: Number(t.returned || 0),
+          },
+        };
       }
     } catch {
-      // Fall through to local/Firestore calculation
+      // Fall through to client-side calculation from fetched D1 orders/products
     }
 
     const orders = await this.getAllAdminOrders('', adminPassword);
     const products = await this.getAllAdminProducts(adminPassword);
     const customers = await this.getAllCustomers(adminPassword);
 
-    const today = new Date().toISOString().split('T')[0];
-    const thisMonth = today.substring(0, 7);
+    // Bangladesh Standard Time (UTC+6) calendar boundaries
+    const BST_OFFSET_MS = 6 * 60 * 60 * 1000;
+    const toBstDay = (iso?: string) => {
+      if (!iso) return '';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return String(iso).slice(0, 10);
+      return new Date(ms + BST_OFFSET_MS).toISOString().slice(0, 10);
+    };
 
-    const nonCancelled = orders.filter((o) => o.status !== 'Cancelled');
+    const bstNow = new Date(Date.now() + BST_OFFSET_MS);
+    const today = bstNow.toISOString().slice(0, 10);
+    const thisMonth = today.slice(0, 7);
+
     const validOrders = orders.filter((o) => o.status !== 'Cancelled' && o.status !== 'Returned');
-    const todayOrders = nonCancelled.filter((o) => o.created_at && o.created_at.startsWith(today));
+    const todayOrders = validOrders.filter((o) => toBstDay(o.created_at) === today);
     const todaySales = todayOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
 
-    const monthlyOrders = nonCancelled.filter((o) => o.created_at && o.created_at.startsWith(thisMonth));
+    const monthlyOrders = validOrders.filter((o) => toBstDay(o.created_at).startsWith(thisMonth));
     const monthlySales = monthlyOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
 
-    const totalSales = nonCancelled.reduce((sum, o) => sum + Number(o.total || 0), 0);
+    const totalSales = validOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
     const totalOrdersCount = orders.length;
 
-    const pending = orders.filter((o) => o.status === 'Pending').length;
-    const confirmed = orders.filter((o) => o.status === 'Confirmed').length;
-    const processing = orders.filter((o) => o.status === 'Processing').length;
-    const shipped = orders.filter((o) => o.status === 'Shipped').length;
-    const delivered = orders.filter((o) => o.status === 'Delivered').length;
-    const cancelled = orders.filter((o) => o.status === 'Cancelled').length;
-    const returned = orders.filter((o) => o.status === 'Returned').length;
+    const statusDistribution = {
+      pending: orders.filter((o) => o.status === 'Pending').length,
+      confirmed: orders.filter((o) => o.status === 'Confirmed').length,
+      processing: orders.filter((o) => o.status === 'Processing').length,
+      shipped: orders.filter((o) => o.status === 'Shipped').length,
+      delivered: orders.filter((o) => o.status === 'Delivered').length,
+      cancelled: orders.filter((o) => o.status === 'Cancelled').length,
+      returned: orders.filter((o) => o.status === 'Returned').length,
+    };
     const activeProducts = products.filter((p) => p.active !== 0 && p.active !== false).length;
-    const totalStock = products.reduce((sum, p) => sum + Number(p.stock || 0), 0);
+    const totalStock = products.reduce((sum, p) => sum + Math.max(0, Number(p.stock) || 0), 0);
 
     let totalExpenses = 0;
+    const dayBucket = new Map<string, { sales: number; orders: number; cost: number }>();
+    const bestMap = new Map<string, { product_id: string; name: string; product_name: string; sku: string; image_url: string; quantity: number; sales: number; cost: number }>();
+
     for (const o of validOrders) {
+      const dayKey = toBstDay(o.created_at);
+      const bucket = dayBucket.get(dayKey) || { sales: 0, orders: 0, cost: 0 };
+      bucket.sales += Number(o.total || 0);
+      bucket.orders += 1;
+
       if (Array.isArray(o.items)) {
         for (const it of o.items) {
-          totalExpenses += Number(it.buying_price || 0) * Number(it.quantity || 1);
+          const qty = Math.max(1, Number(it.quantity || 1));
+          const lineCost = Number(it.buying_price || 0) * qty;
+          const lineSales = Number(it.line_total || Number(it.unit_price || 0) * qty);
+          totalExpenses += lineCost;
+          bucket.cost += lineCost;
+
+          const pid = String(it.product_id || it.sku || it.product_name || '');
+          if (pid) {
+            const existing = bestMap.get(pid) || {
+              product_id: pid,
+              name: it.product_name || 'Product',
+              product_name: it.product_name || 'Product',
+              sku: it.sku || '',
+              image_url: it.image_url || '',
+              quantity: 0,
+              sales: 0,
+              cost: 0,
+            };
+            existing.quantity += qty;
+            existing.sales += lineSales;
+            existing.cost += lineCost;
+            bestMap.set(pid, existing);
+          }
         }
       }
+      if (dayKey) dayBucket.set(dayKey, bucket);
     }
-    const profit = Math.max(0, totalSales - totalExpenses);
 
-    // Try fetching live traffic from endpoint
-    let traffic: LiveTrafficAnalytics | undefined = undefined;
-    try {
-      const trafficRes = await tryApi<{ success: boolean; traffic: LiveTrafficAnalytics }>('/api/admin/traffic/live', {
-        headers: getAuthHeaders(adminPassword),
+    const profit = Math.max(0, totalSales - totalExpenses);
+    const daily_sales_history = Array.from({ length: 14 }, (_, idx) => {
+      const dayStr = new Date(bstNow.getTime() - (13 - idx) * 86400000).toISOString().slice(0, 10);
+      const b = dayBucket.get(dayStr);
+      return {
+        date: dayStr,
+        orders: b ? b.orders : 0,
+        sales: b ? b.sales : 0,
+        profit: b ? Math.max(0, b.sales - b.cost) : 0,
+      };
+    });
+
+    const productById = new Map(products.map((p) => [String(p.id), p]));
+    const best_products = Array.from(bestMap.values())
+      .sort((a, b) => b.quantity - a.quantity || b.sales - a.sales)
+      .slice(0, 6)
+      .map((item) => {
+        const prod = productById.get(item.product_id);
+        return {
+          ...item,
+          stock: prod !== undefined ? Math.max(0, Number(prod.stock) || 0) : 0,
+          selling_price: prod ? Number(prod.selling_price || 0) : (item.quantity > 0 ? Math.round(item.sales / item.quantity) : 0),
+          profit: Math.max(0, item.sales - item.cost),
+        };
       });
-      if (trafficRes.success && trafficRes.data?.traffic) {
-        traffic = trafficRes.data.traffic;
-      }
-    } catch {}
 
     return {
       today_sales: todaySales,
@@ -2491,19 +2295,17 @@ export const storeService = {
       monthly_orders: monthlyOrders.length,
       total_sales: totalSales,
       total_orders: totalOrdersCount,
-      pending,
-      confirmed,
-      processing,
-      shipped,
-      delivered,
-      cancelled,
-      returned,
+      ...statusDistribution,
+      status_distribution: statusDistribution,
       products: activeProducts,
       customers: customers.length,
       total_stock: totalStock,
       total_expenses: totalExpenses,
-      profit: profit,
-      traffic,
+      profit,
+      estimated_profit: profit,
+      daily_sales_history,
+      best_products,
+      traffic: undefined,
     };
   },
 
@@ -3060,88 +2862,28 @@ export const storeService = {
 
     return { success: true };
   },
-  // 7. REVIEWS & RATINGS
+  // 7. REVIEWS & RATINGS (Cloudflare D1 authoritative)
   async getReviews(productId?: string): Promise<Review[]> {
     const local = getLocal<Review[]>(REVIEWS_KEY, INITIAL_REVIEWS);
-    const matchingLocal = productId ? local.filter((r) => r.product_id === productId) : local;
 
-    // Fast-path: return cached reviews instantly (0ms) so Product Details opens without network lag
-    if (matchingLocal.length > 0) {
-      // Refresh in background without blocking the UI
-      if (!isClientQuotaCooldownActive()) {
-        (async () => {
-          try {
-            const q = productId
-              ? query(collection(db, 'reviews'), where('product_id', '==', productId))
-              : query(collection(db, 'reviews'));
-            const snapshot = await getDocs(q);
-            if (!snapshot.empty) {
-              const firestoreRevs: Review[] = [];
-              snapshot.forEach((docSnap) => {
-                const d = docSnap.data() as Review;
-                firestoreRevs.push({ ...d, id: String(d.id || docSnap.id) });
-              });
-              const map = new Map<string, Review>();
-              local.forEach((r) => map.set(r.id, r));
-              firestoreRevs.forEach((r) => map.set(r.id, r));
-              const merged = Array.from(map.values()).sort(
-                (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-              );
-              setLocal(REVIEWS_KEY, merged);
-            }
-          } catch (e) {
-            handleStoreFirestoreError('Background reviews refresh', e);
-          }
-        })();
-      }
-      return matchingLocal;
-    }
-
-    if (!isClientQuotaCooldownActive()) {
-      try {
-        let q = query(collection(db, 'reviews'));
-        if (productId) {
-          q = query(collection(db, 'reviews'), where('product_id', '==', productId));
-        }
-        const snapshot = await getDocs(q);
-        if (!snapshot.empty) {
-          const firestoreRevs: Review[] = [];
-          snapshot.forEach((docSnap) => {
-            const d = docSnap.data() as Review;
-            firestoreRevs.push({ ...d, id: String(d.id || docSnap.id) });
-          });
-          firestoreRevs.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-          
-          // Merge with local to preserve immediate writes
-          const map = new Map<string, Review>();
-          local.forEach((r) => map.set(r.id, r));
-          firestoreRevs.forEach((r) => map.set(r.id, r));
-          const merged = Array.from(map.values()).sort(
-            (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-          );
-          setLocal(REVIEWS_KEY, merged);
-          return productId ? merged.filter((r) => r.product_id === productId) : merged;
-        }
-      } catch (e) {
-        handleStoreFirestoreError('Firestore getReviews', e);
-      }
-    }
-
-    // Try REST API fallback if available
     try {
       const url = productId ? `/api/reviews?product_id=${encodeURIComponent(productId)}` : '/api/reviews';
-      const apiResult = await tryApi<{ success: boolean; reviews: Review[] }>(url);
+      const apiResult = await tryApi<{ success: boolean; reviews: Review[] }>(url, { timeoutMs: 8000 });
       if (apiResult.success && Array.isArray(apiResult.data?.reviews)) {
-        return apiResult.data.reviews;
+        const d1Reviews = apiResult.data.reviews;
+        if (!productId) {
+          setLocal(REVIEWS_KEY, d1Reviews);
+        } else {
+          const otherLocal = local.filter((r) => r.product_id !== productId);
+          setLocal(REVIEWS_KEY, [...d1Reviews, ...otherLocal]);
+        }
+        return d1Reviews;
       }
     } catch (e) {
-      // ignore
+      console.warn('D1 getReviews fallback notice:', e);
     }
 
-    if (productId) {
-      return local.filter((r) => r.product_id === productId);
-    }
-    return local;
+    return productId ? local.filter((r) => r.product_id === productId) : local;
   },
 
   async addReview(reviewData: {
@@ -3172,30 +2914,27 @@ export const storeService = {
       images: Array.isArray(reviewData.images) && reviewData.images.length > 0 ? reviewData.images : undefined,
     };
 
-    // 1. Optimistically update local storage
+    const apiResult = await tryApi<{ success: boolean; review?: Review; error?: string }>('/api/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newReview),
+      timeoutMs: 10000,
+    });
+
+    if (!apiResult.success || !apiResult.data?.success) {
+      return {
+        success: false,
+        error: apiResult.data?.error || apiResult.error || 'Could not save review to server.',
+        review: null as any,
+      };
+    }
+
+    const confirmedReview = apiResult.data.review || newReview;
     const current = getLocal<Review[]>(REVIEWS_KEY, INITIAL_REVIEWS);
-    const updated = [newReview, ...current];
-    setLocal(REVIEWS_KEY, updated);
+    setLocal(REVIEWS_KEY, [confirmedReview, ...current.filter((r) => r.id !== confirmedReview.id)]);
     notifyReviewsChanged();
 
-    // 2. Persist to Firestore
-    try {
-      await setDoc(doc(db, 'reviews', newReview.id), newReview);
-    } catch (e) {
-      console.warn('Firestore saveReview error:', e);
-    }
-
-    // 3. Sync with backend API if available
-    try {
-      await tryApi('/api/reviews', {
-        method: 'POST',
-        body: JSON.stringify(newReview),
-      });
-    } catch (e) {
-      // non-blocking
-    }
-
-    return { success: true, review: newReview };
+    return { success: true, review: confirmedReview };
   },
 
   getProductRatingStats(productId: string, reviewsList?: Review[]): ProductRatingStats {

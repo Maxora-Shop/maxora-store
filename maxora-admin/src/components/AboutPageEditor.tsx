@@ -25,21 +25,9 @@ import {
   FileText
 } from 'lucide-react';
 import { AboutPageData, defaultAboutPageData, FeatureCard } from '../models/aboutPageSchema';
-import { db } from '../firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { resolveAdminApiBase } from '../utils/apiBase';
 
-function cleanForFirestore(data: any): any {
-  if (data === null || data === undefined) return '';
-  if (Array.isArray(data)) return data.map(cleanForFirestore);
-  if (typeof data === 'object') {
-    const cleaned: Record<string, any> = {};
-    for (const [k, v] of Object.entries(data)) {
-      if (v !== undefined) cleaned[k] = cleanForFirestore(v);
-    }
-    return cleaned;
-  }
-  return data;
-}
+const ADMIN_API_BASE = resolveAdminApiBase();
 
 interface AboutPageEditorProps {
   adminPassword?: string;
@@ -47,70 +35,36 @@ interface AboutPageEditorProps {
 }
 
 export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
-  adminPassword,
   showToast,
 }) => {
   const [formData, setFormData] = useState<AboutPageData>(defaultAboutPageData);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [uploadingCeo, setUploadingCeo] = useState<boolean>(false);
+  const [confirmResetDefaults, setConfirmResetDefaults] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'content' | 'features' | 'ceo' | 'contact'>('content');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Helper to get effective admin token
-  const getAdminAuthHeader = (): Record<string, string> => {
-    const token =
-      adminPassword ||
-      (typeof window !== 'undefined'
-        ? sessionStorage.getItem('maxora_admin_token') ||
-          sessionStorage.getItem('maxora_admin_password') ||
-          localStorage.getItem('maxora_admin_password')
-        : '') ||
-      '123456';
-    return {
-      'x-admin-password': token,
-      'x-admin-token': token,
-      Authorization: `Bearer ${token}`,
-    };
+  const resolvePreviewImageUrl = (url?: string) => {
+    if (!url) return '';
+    if (url.startsWith('/api/product-image/') && ADMIN_API_BASE) {
+      return `${ADMIN_API_BASE}${url}`;
+    }
+    return url;
   };
 
-  // Load existing data from Firestore and backend API
+  // Load existing data from Cloudflare Worker API
   useEffect(() => {
     let isMounted = true;
     const loadAboutData = async () => {
       try {
         setLoading(true);
-
-        // 1. Try Firestore first
-        if (db) {
-          try {
-            const snap = await getDoc(doc(db, 'settings', 'about_page'));
-            if (snap.exists() && isMounted) {
-              const data = snap.data();
-              setFormData({
-                ...defaultAboutPageData,
-                ...data,
-                features:
-                  Array.isArray(data.features) && data.features.length >= 3
-                    ? data.features.slice(0, 3)
-                    : defaultAboutPageData.features,
-                contact_info: {
-                  ...defaultAboutPageData.contact_info,
-                  ...(data.contact_info || {}),
-                },
-              });
-            }
-          } catch (fsErr) {
-            console.warn('Firestore initial about_page read note:', fsErr);
-          }
-        }
-
-        // 2. Try REST API as well
-        const endpoints = ['/api/admin/about', '/api/about'];
+        const endpoints = [`${ADMIN_API_BASE}/api/admin/about`, `${ADMIN_API_BASE}/api/about`];
         for (const ep of endpoints) {
           try {
             const res = await fetch(ep, {
-              headers: getAdminAuthHeader(),
+              credentials: 'include',
+              cache: 'no-store',
             });
             const text = await res.text();
             let json: any = null;
@@ -148,66 +102,33 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
     };
   }, []);
 
-  // Save changes to Firestore and backend database
+  // Save changes to Cloudflare Worker D1 store_settings
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     try {
       setSaving(true);
-      const cleanedData = cleanForFirestore(formData);
-      cleanedData.updated_at = new Date().toISOString();
+      const res = await fetch(`${ADMIN_API_BASE}/api/admin/about`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(formData),
+      });
 
-      let savedInFirestore = false;
-      let savedInApi = false;
-      let apiErrorMessage = '';
+      const text = await res.text();
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {}
 
-      // 1. Primary write: Cloud Firestore
-      if (db) {
-        try {
-          await setDoc(doc(db, 'settings', 'about_page'), cleanedData, { merge: true });
-          await setDoc(doc(db, 'site_settings', 'about_page'), cleanedData, { merge: true });
-          savedInFirestore = true;
-        } catch (fsErr: any) {
-          console.warn('Firestore about_page direct write warning:', fsErr?.message || fsErr);
+      if (res.ok) {
+        if (json && json.data) {
+          setFormData(json.data);
         }
-      }
-
-      // 2. Secondary write: REST API endpoints (with safe response parsing)
-      const endpoints = ['/api/admin/about', '/api/about', '/api/about/update'];
-      for (const ep of endpoints) {
-        try {
-          const res = await fetch(ep, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              ...getAdminAuthHeader(),
-            },
-            body: JSON.stringify(formData),
-          });
-
-          const text = await res.text();
-          let json: any = null;
-          try {
-            json = text ? JSON.parse(text) : null;
-          } catch {}
-
-          if (res.ok) {
-            savedInApi = true;
-            if (json && json.data) {
-              setFormData(json.data);
-            }
-            break;
-          } else if (json && json.error) {
-            apiErrorMessage = json.error;
-          }
-        } catch (fetchErr: any) {
-          console.warn(`Endpoint ${ep} write note:`, fetchErr?.message || fetchErr);
-        }
-      }
-
-      if (savedInFirestore || savedInApi) {
         showToast('About Us page content saved and published successfully!', 'success');
       } else {
-        throw new Error(apiErrorMessage || 'Failed to save changes to server or database.');
+        throw new Error((json && json.error) || `Failed to save changes (HTTP ${res.status}).`);
       }
     } catch (err: any) {
       console.error('Save error:', err);
@@ -217,7 +138,7 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
     }
   };
 
-  // Handle CEO Image file selection & upload
+  // Handle CEO Image file selection & upload to Cloudflare R2
   const handleCeoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
@@ -227,8 +148,8 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
       return;
     }
 
-    if (file.size > 8 * 1024 * 1024) {
-      showToast('Image size exceeds 8MB limit.', 'error');
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Image size exceeds 5MB limit.', 'error');
       return;
     }
 
@@ -239,13 +160,12 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
       reader.onload = async () => {
         const dataUrl = reader.result as string;
 
-        // Upload to dedicated server endpoint
         try {
-          const res = await fetch('/api/admin/about/upload-ceo', {
+          const res = await fetch(`${ADMIN_API_BASE}/api/admin/about/upload-ceo`, {
             method: 'POST',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
-              ...getAdminAuthHeader(),
             },
             body: JSON.stringify({
               data_url: dataUrl,
@@ -264,22 +184,15 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
               ...prev,
               ceo_image_url: json.url,
             }));
-            showToast('CEO image uploaded successfully!', 'success');
+            showToast('CEO image uploaded to Cloudflare R2 successfully!', 'success');
           } else {
-            // Fallback to storing base64 directly
-            setFormData((prev) => ({
-              ...prev,
-              ceo_image_url: dataUrl,
-            }));
-            showToast('CEO image loaded and ready to save!', 'info');
+            showToast(
+              (json && json.error) || 'Failed to upload CEO image. Please check permissions and retry.',
+              'error'
+            );
           }
-        } catch (apiErr) {
-          // If network failed, save data URL in state
-          setFormData((prev) => ({
-            ...prev,
-            ceo_image_url: dataUrl,
-          }));
-          showToast('CEO image loaded locally. Click Save to persist.', 'info');
+        } catch (apiErr: any) {
+          showToast('Network error while uploading CEO image: ' + (apiErr?.message || 'Unknown error'), 'error');
         } finally {
           setUploadingCeo(false);
         }
@@ -675,7 +588,7 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
                 {formData.ceo_image_url ? (
                   <>
                     <img
-                      src={formData.ceo_image_url}
+                      src={resolvePreviewImageUrl(formData.ceo_image_url)}
                       alt="CEO Preview"
                       className="w-full h-full object-cover rounded-2xl"
                     />
@@ -919,18 +832,37 @@ export const AboutPageEditor: React.FC<AboutPageEditorProps> = ({
 
       {/* Bottom Save Action Bar */}
       <div className="bg-white rounded-3xl p-5 border border-zinc-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
-        <button
-          type="button"
-          onClick={() => {
-            if (window.confirm('আপনি কি পূর্বনির্ধারিত ডিফল্ট বাংলা কন্টেন্টে ফিরে যেতে চান?')) {
-              setFormData({ ...defaultAboutPageData });
-              showToast('Default Bangla content loaded. Click Save to publish.', 'info');
-            }
-          }}
-          className="text-xs font-bold text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer"
-        >
-          ডিফল্ট বাংলা কন্টেন্টে রিসেট করুন
-        </button>
+        {confirmResetDefaults ? (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-bold text-zinc-700">ডিফল্ট বাংলা কন্টেন্ট লোড করবেন?</span>
+            <button
+              type="button"
+              onClick={() => {
+                setFormData({ ...defaultAboutPageData });
+                setConfirmResetDefaults(false);
+                showToast('Default Bangla content loaded. Click Save to publish.', 'info');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+            >
+              হ্যাঁ, রিসেট করুন
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmResetDefaults(false)}
+              className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-bold cursor-pointer"
+            >
+              বাতিল
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmResetDefaults(true)}
+            className="text-xs font-bold text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer"
+          >
+            ডিফল্ট বাংলা কন্টেন্টে রিসেট করুন
+          </button>
+        )}
 
         <button
           type="button"

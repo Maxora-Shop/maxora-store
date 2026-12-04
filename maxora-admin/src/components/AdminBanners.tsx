@@ -21,7 +21,7 @@ import {
 import { HeroBanner, StoreSettings } from '../types';
 import { DEFAULT_HERO_BANNERS } from '../data/initialData';
 import { storeService } from '../services/storeService';
-import { compressAndReadImage } from '../utils/imageCompressor';
+import { uploadCategoryImageToStorage } from '../utils/imageStorage';
 
 interface AdminBannersProps {
   settings: StoreSettings;
@@ -53,6 +53,7 @@ export const AdminBanners: React.FC<AdminBannersProps> = ({
   const [editingBanner, setEditingBanner] = useState<HeroBanner | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [confirmDeleteBannerId, setConfirmDeleteBannerId] = useState<string | null>(null);
   const [bannerMode, setBannerMode] = useState<'collage' | 'single'>('collage');
   const [previewSlideIdx, setPreviewSlideIdx] = useState(0);
 
@@ -104,8 +105,15 @@ export const AdminBanners: React.FC<AdminBannersProps> = ({
       showToast('অন্তত একটি ব্যানার থাকা আবশ্যক (At least one banner must remain)', 'error');
       return;
     }
-    if (!confirm('আপনি কি এই ব্যানারটি মুছে ফেলতে চান? (Are you sure you want to delete this banner?)')) return;
-
+    if (confirmDeleteBannerId !== bannerId) {
+      setConfirmDeleteBannerId(bannerId);
+      showToast('ডিলিট নিশ্চিত করতে আবার ডিলিট বাটনে ক্লিক করুন', 'info');
+      window.setTimeout(() => {
+        setConfirmDeleteBannerId((prev) => (prev === bannerId ? null : prev));
+      }, 6000);
+      return;
+    }
+    setConfirmDeleteBannerId(null);
     const updated = banners.filter((b) => b.id !== bannerId);
     await saveBanners(updated);
   };
@@ -165,9 +173,10 @@ export const AdminBanners: React.FC<AdminBannersProps> = ({
     if (!file) return;
     try {
       setIsUploading(true);
-      const dataUrl = await compressAndReadImage(file);
-      setEditingBanner((prev) => (prev ? { ...prev, [field]: dataUrl } : prev));
-      showToast('ছবি সফলভাবে আপলোড হয়েছে!', 'success');
+      const bannerKey = `banner-${editingBanner?.id || Date.now()}-${field}`;
+      const uploadedUrl = await uploadCategoryImageToStorage(file, bannerKey);
+      setEditingBanner((prev) => (prev ? { ...prev, [field]: uploadedUrl } : prev));
+      showToast('ব্যানার ছবি R2-তে সফলভাবে আপলোড হয়েছে!', 'success');
     } catch (err: any) {
       showToast(err.message || 'Image upload failed', 'error');
     } finally {

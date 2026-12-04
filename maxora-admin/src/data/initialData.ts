@@ -1,4 +1,3 @@
-import userProductsJson from "./userProducts.json";
 import { Product, StoreSettings, Customer, Order, OrderItem, Category, SubCategory, ProductType, ChildCategory, Review, Brand, HeroBanner, AiSuggestedQuestion, AiFaqItem, AiCustomCommand } from '../types';
 
 export const DEFAULT_AI_CUSTOM_COMMANDS: AiCustomCommand[] = [
@@ -673,7 +672,8 @@ export const INITIAL_SETTINGS: StoreSettings = {
   manual_bank_instructions: "ব্যাংক অ্যাকাউন্টে টাকা পাঠিয়ে ডিপোজিট স্লিপ নম্বর বা ট্রানজেকশন আইডি নিচে দিন।",
 };
 
-export const INITIAL_PRODUCTS: Product[] = (userProductsJson as Product[]);
+// Products load live from Cloudflare D1 — keep initial admin bundle lightweight
+export const INITIAL_PRODUCTS: Product[] = [];
 
 export const INITIAL_ORDERS: Order[] = [];
 

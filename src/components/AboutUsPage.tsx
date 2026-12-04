@@ -22,8 +22,8 @@ import {
   UserCheck
 } from 'lucide-react';
 import { AboutPageData, defaultAboutPageData, FeatureCard } from '../../backend/models/aboutPageSchema';
-import { db } from '../firebase';
-import { doc, getDoc } from 'firebase/firestore';
+
+const ABOUT_API_BASE = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/+$/, '');
 
 interface AboutUsPageProps {
   onBackToStore?: () => void;
@@ -56,51 +56,34 @@ export const AboutUsPage: React.FC<AboutUsPageProps> = ({
   });
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Fetch dynamic About Us data from backend API and Firestore
+  // Fetch dynamic About Us data from Cloudflare Worker API
   useEffect(() => {
     let isMounted = true;
 
     const fetchAboutData = async () => {
       try {
-        let fetchedData: any = null;
-
-        // 1. Try backend REST API first with safe response parsing
+        const response = await fetch(`${ABOUT_API_BASE}/api/about`, { cache: 'no-store' });
+        const text = await response.text();
+        let json: any = null;
         try {
-          const response = await fetch('/api/about');
-          const text = await response.text();
-          let json: any = null;
-          try {
-            json = text ? JSON.parse(text) : null;
-          } catch {}
+          json = text ? JSON.parse(text) : null;
+        } catch {}
 
-          if (response.ok && json && json.data) {
-            fetchedData = json.data;
-          }
-        } catch (apiErr) {
-          console.warn('REST API about fetch warning:', apiErr);
-        }
-
-        // 2. If REST API did not return data, query Firestore directly
-        if (!fetchedData && db) {
+        if (response.ok && json && json.data && isMounted) {
+          setData({
+            ...defaultAboutPageData,
+            ...json.data,
+            features:
+              Array.isArray(json.data.features) && json.data.features.length > 0
+                ? json.data.features
+                : defaultAboutPageData.features,
+            contact_info: {
+              ...defaultAboutPageData.contact_info,
+              ...(json.data.contact_info || {}),
+            },
+          });
           try {
-            const snap = await getDoc(doc(db, 'settings', 'about_page'));
-            if (snap.exists()) {
-              fetchedData = snap.data();
-            } else {
-              const snap2 = await getDoc(doc(db, 'site_settings', 'about_page'));
-              if (snap2.exists()) {
-                fetchedData = snap2.data();
-              }
-            }
-          } catch (fsErr) {
-            console.warn('Firestore about fetch note:', fsErr);
-          }
-        }
-
-        if (fetchedData && isMounted) {
-          setData(fetchedData);
-          try {
-            localStorage.setItem('maxora_about_page_v1', JSON.stringify(fetchedData));
+            localStorage.setItem('maxora_about_page_v1', JSON.stringify(json.data));
           } catch {}
         }
       } catch (err) {
@@ -434,7 +417,11 @@ export const AboutUsPage: React.FC<AboutUsPageProps> = ({
               <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-3xl overflow-hidden border-4 border-white shadow-xl bg-zinc-100 flex items-center justify-center group">
                 {data.ceo_image_url ? (
                   <img
-                    src={data.ceo_image_url}
+                    src={
+                      data.ceo_image_url.startsWith('/api/product-image/') && ABOUT_API_BASE
+                        ? `${ABOUT_API_BASE}${data.ceo_image_url}`
+                        : data.ceo_image_url
+                    }
                     alt={data.ceo_name || "CEO"}
                     width={208}
                     height={208}

@@ -1,14 +1,12 @@
-import fs from 'fs';
-import path from 'path';
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, getDocs, collection, setLogLevel } from 'firebase/firestore';
 import { CANONICAL_PRODUCTS, CANONICAL_CATEGORIES, CANONICAL_SUBCATEGORIES } from '../data/canonicalCatalog';
 
-try {
-  setLogLevel('error');
-} catch (e) {}
-
 export const SITEMAP_BASE_URL = 'https://maxorabd.com';
+
+const WORKER_API_BASE = (
+  process.env.CLOUDFLARE_API_URL ||
+  process.env.VITE_API_URL ||
+  'https://api.maxorabd.com'
+).replace(/\/+$/, '');
 
 function escapeXml(unsafe: string): string {
   if (!unsafe) return '';
@@ -36,12 +34,10 @@ export function cleanSlug(text: string): string {
 export function isPublicIndexableProduct(data: any): boolean {
   if (!data) return false;
 
-  // Active check: reject explicit 0, false, '0', 'false'
   if (data.active === 0 || data.active === false || data.active === '0' || data.active === 'false') {
     return false;
   }
 
-  // Status check: reject draft, inactive, archived, deleted, unpublished, hidden
   if (data.status) {
     const statusStr = String(data.status).trim().toLowerCase();
     if (['draft', 'inactive', 'archived', 'deleted', 'unpublished', 'hidden'].includes(statusStr)) {
@@ -49,17 +45,14 @@ export function isPublicIndexableProduct(data: any): boolean {
     }
   }
 
-  // Deletion flags
   if (data.deleted === true || data.deleted === 1 || data.deleted === '1' || data.is_deleted === true) {
     return false;
   }
 
-  // Explicit published flag
   if (data.published === false || data.published === 'false' || data.published === 0 || data.published === '0') {
     return false;
   }
 
-  // Must have a discernible title, name, slug, or ID
   if (!data.name && !data.title && !data.slug && !data.id) {
     return false;
   }
@@ -158,6 +151,12 @@ export function buildSitemapXmlDocument(params: {
     <priority>1.0</priority>
   </url>
   <url>
+    <loc>${escapeXml(`${baseUrl}/about`)}</loc>
+    <lastmod>${escapeXml(today)}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>${escapeXml(`${baseUrl}/track`)}</loc>
     <lastmod>${escapeXml(today)}</lastmod>
     <changefreq>monthly</changefreq>
@@ -166,16 +165,6 @@ export function buildSitemapXmlDocument(params: {
 ${categoryUrls ? `${categoryUrls}\n` : ''}${subcategoryUrls ? `${subcategoryUrls}\n` : ''}${productUrls}
 </urlset>`;
 }
-
-const DEFAULT_FIREBASE_CONFIG = {
-  projectId: 'gen-lang-client-0786093112',
-  appId: '1:69433257808:web:fb4fbbe84e9a5188354655',
-  apiKey: 'AIzaSyCTbIx95MxDltN100CSrPA9e9J-YrdF3Gg',
-  authDomain: 'gen-lang-client-0786093112.firebaseapp.com',
-  firestoreDatabaseId: 'ai-studio-maxorapremiumonl-a712e7fa-09e4-41f4-9cfb-9515c7736ab5',
-  storageBucket: 'gen-lang-client-0786093112.firebasestorage.app',
-  messagingSenderId: '69433257808',
-};
 
 const STATIC_CANONICAL_XML = buildSitemapXmlDocument({
   baseUrl: SITEMAP_BASE_URL,
@@ -188,16 +177,14 @@ let cachedXml: string = STATIC_CANONICAL_XML;
 let lastSuccessfulLiveXml: string | null = null;
 let lastCacheTime = 0;
 const CACHE_LIFETIME = 5 * 60 * 1000; // 5 min
-let firestoreCooldown = 0;
 
 export function invalidateSitemapCache(): void {
   lastCacheTime = 0;
-  firestoreCooldown = 0;
 }
 
 /**
- * Connects directly to live Google Cloud Firestore and builds a 100% dynamic, future-proof XML Sitemap.
- * Seamlessly falls back to bundled canonical snapshot if Firestore has quota limits or timeouts.
+ * Fetches live XML Sitemap from Cloudflare Worker D1 (/api/sitemap).
+ * Falls back cleanly to last known live XML or bundled canonical snapshot if offline.
  */
 export async function generateDynamicSitemapXml(
   baseUrl = SITEMAP_BASE_URL,
@@ -207,114 +194,39 @@ export async function generateDynamicSitemapXml(
   if (!forceRefresh && cachedXml && now - lastCacheTime < CACHE_LIFETIME) {
     return cachedXml;
   }
-  if (forceRefresh) {
-    firestoreCooldown = 0;
-  }
 
-  let rawConfig: any = {};
-  const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(configPath)) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      rawConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    } catch (e) {}
-  }
-
-  const firebaseConfig = {
-    projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || rawConfig.projectId || DEFAULT_FIREBASE_CONFIG.projectId,
-    appId: process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || rawConfig.appId || DEFAULT_FIREBASE_CONFIG.appId,
-    apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || rawConfig.apiKey || DEFAULT_FIREBASE_CONFIG.apiKey,
-    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || process.env.FIREBASE_AUTH_DOMAIN || rawConfig.authDomain || DEFAULT_FIREBASE_CONFIG.authDomain,
-    firestoreDatabaseId: process.env.VITE_FIRESTORE_DATABASE_ID || process.env.FIRESTORE_DATABASE_ID || rawConfig.firestoreDatabaseId || DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId,
-    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || rawConfig.storageBucket || DEFAULT_FIREBASE_CONFIG.storageBucket,
-    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || process.env.FIREBASE_MESSAGING_SENDER_ID || rawConfig.messagingSenderId || DEFAULT_FIREBASE_CONFIG.messagingSenderId,
-  };
-
-  let liveProducts: any[] = [];
-  let liveCategories: any[] = [];
-  let liveSubcategories: any[] = [];
-  let fetched = false;
-
-  if (now > firestoreCooldown) {
-    try {
-      const fetchPromise = (async () => {
-        const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-        const db = firebaseConfig.firestoreDatabaseId
-          ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-          : getFirestore(app);
-
-        const [prodsSnap, catsSnap, subsSnap] = await Promise.all([
-          getDocs(collection(db, 'products')),
-          getDocs(collection(db, 'categories')),
-          getDocs(collection(db, 'subcategories')),
-        ]);
-
-        const prods: any[] = [];
-        prodsSnap.forEach((doc) => {
-          const data = doc.data();
-          if (isPublicIndexableProduct(data)) {
-            prods.push({ ...data, id: String(data.id || doc.id) });
-          }
-        });
-
-        const cats: any[] = [];
-        catsSnap.forEach((doc) => {
-          const data = doc.data();
-          if (isPublicIndexableCategory(data)) {
-            cats.push({ ...data, id: String(data.id || doc.id) });
-          }
-        });
-
-        const subs: any[] = [];
-        subsSnap.forEach((doc) => {
-          const data = doc.data();
-          if (isPublicIndexableCategory(data)) {
-            subs.push({ ...data, id: String(data.id || doc.id) });
-          }
-        });
-
-        return { prods, cats, subs };
-      })();
-
-      const timeoutPromise = new Promise<null>((_, reject) => {
-        setTimeout(() => reject(new Error('Firestore timeout')), 3500);
+      const res = await fetch(`${WORKER_API_BASE}/api/sitemap`, {
+        headers: { Accept: 'application/xml, text/xml;q=0.9' },
+        signal: controller.signal,
       });
-
-      const res = await Promise.race([fetchPromise, timeoutPromise]);
-      if (res && Array.isArray(res.prods) && res.prods.length > 0) {
-        liveProducts = res.prods;
-        liveCategories = res.cats;
-        liveSubcategories = res.subs;
-        fetched = true;
+      if (res.ok) {
+        const xml = await res.text();
+        if (xml && xml.includes('<urlset')) {
+          lastSuccessfulLiveXml = xml;
+          cachedXml = xml;
+          lastCacheTime = Date.now();
+          return xml;
+        }
       }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      const isQuota = msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('resource_exhausted');
-      firestoreCooldown = Date.now() + (isQuota ? 2 * 60 * 1000 : 30 * 1000);
+    } finally {
+      clearTimeout(timer);
     }
+  } catch {
+    // Fall back to last known live XML or canonical catalog
   }
 
-  let generated: string;
-  if (fetched && liveProducts.length > 0) {
-    generated = buildSitemapXmlDocument({
+  const generated =
+    lastSuccessfulLiveXml ||
+    buildSitemapXmlDocument({
       baseUrl,
-      products: liveProducts,
-      categories: liveCategories,
-      subcategories: liveSubcategories,
+      products: (CANONICAL_PRODUCTS as readonly any[]).filter(isPublicIndexableProduct),
+      categories: (CANONICAL_CATEGORIES as readonly any[]).filter(isPublicIndexableCategory),
+      subcategories: (CANONICAL_SUBCATEGORIES as readonly any[]).filter(isPublicIndexableCategory),
     });
-    lastSuccessfulLiveXml = generated;
-  } else if (lastSuccessfulLiveXml) {
-    generated = lastSuccessfulLiveXml;
-  } else {
-    liveProducts = (CANONICAL_PRODUCTS as readonly any[]).filter(isPublicIndexableProduct);
-    liveCategories = (CANONICAL_CATEGORIES as readonly any[]).filter(isPublicIndexableCategory);
-    liveSubcategories = (CANONICAL_SUBCATEGORIES as readonly any[]).filter(isPublicIndexableCategory);
-    generated = buildSitemapXmlDocument({
-      baseUrl,
-      products: liveProducts,
-      categories: liveCategories,
-      subcategories: liveSubcategories,
-    });
-  }
 
   cachedXml = generated;
   lastCacheTime = Date.now();

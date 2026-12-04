@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+@layer base {
+  html,
+  body {
+    font-family: "Plus Jakarta Sans", "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Utility: Completely Hide Native Scrollbars across all browsers (Chrome/Firefox/Edge) */
 /* -------------------------------------------------------------------------- */
@@ -65,7 +72,7 @@
     visibility: visible !important;
     background: #ffffff !important;
     color: #09090b !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+    font-family: "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
   }
 
   #admin-print-invoice-portal * {
