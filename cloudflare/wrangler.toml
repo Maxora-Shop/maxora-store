@@ -2,6 +2,9 @@ name = "maxora-shop-api"
 main = "src/index.ts"
 compatibility_date = "2026-11-11"
 workers_dev = false
+routes = [
+  { pattern = "api.maxorabd.com", custom_domain = true }
+]
 
 # ==============================================================================
 # PRODUCTION DEPLOYMENT CONFIGURATION (100% CLOUDFLARE FREE TIER)

@@ -1429,7 +1429,14 @@ export default {
         if (url.pathname === "/api/admin/session" && request.method === "GET") {
           const session = await verifyAdminSession(request, env);
           if (!session) {
-            return json({ authenticated: false }, 401, origin, env);
+            const existingAdmin = await env.DB.prepare(
+              "SELECT id FROM admin_users LIMIT 1"
+            ).first<{ id: string }>().catch(() => null);
+            return json({
+              authenticated: false,
+              needs_bootstrap: !existingAdmin,
+              requires_bootstrap_secret: true
+            }, 401, origin, env);
           }
 
           const sessionPermissions = session.role === "main_admin"
@@ -1441,6 +1448,7 @@ export default {
 
           return json({
             authenticated: true,
+            needs_bootstrap: false,
             email: session.email,
             full_name: session.full_name || "",
             role: session.role,

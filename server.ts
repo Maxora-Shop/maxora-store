@@ -67,13 +67,46 @@ function handleFirestoreError(_context: string, _err: any) {
   // No-op: Firestore removed
 }
 
-// Enable CORS for separate admin panel (e.g. maxora-admin.vercel.app or local dev)
+// Enable credentialed CORS for storefront & admin panel origins (never wildcard * on /api/admin/*)
+const LOCAL_ALLOWED_ORIGINS = new Set([
+  'https://maxorabd.com',
+  'https://www.maxorabd.com',
+  'https://admin.maxorabd.com',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+
+function isAllowedLocalOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  if (LOCAL_ALLOWED_ORIGINS.has(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  return false;
+}
+
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  const isAdminPath = req.path.startsWith('/api/admin');
+
+  if (origin && isAllowedLocalOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  } else if (!isAdminPath && !origin) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-password, x-admin-token');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, Cache-Control, Pragma, Idempotency-Key, X-Requested-With, x-admin-password, x-admin-token'
+  );
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
+    return res.sendStatus(204);
   }
   next();
 });
@@ -179,6 +212,13 @@ interface DBSchema {
     daily?: Record<string, any>;
   };
   about_page?: any;
+  admin_auth?: {
+    email: string;
+    password_hash: string;
+    password_salt: string;
+    created_at: string;
+    updated_at: string;
+  };
 }
 
 const defaultSettings: Record<string, any> = {
@@ -709,58 +749,184 @@ function generateOrderNumber() {
   return "MX-" + date + "-" + Math.random().toString(36).substring(2, 7).toUpperCase();
 }
 
-function isAdmin(req: express.Request): boolean {
-  const auth = req.headers['x-admin-password'] || req.headers['x-admin-token'] || req.headers['authorization'] || req.query.admin_password || req.query.password || (req.body && (req.body.admin_password || req.body.adminPassword || req.body.password));
-  const currentAdminPass = (db.settings && db.settings.admin_password) || process.env.ADMIN_PASSWORD || "123456";
-  const validUsername = process.env.ADMIN_USERNAME || "admin";
-  const authorizedEmail = "moonlofiofficial@gmail.com";
-  
-  if (!auth) {
-    return false;
+const LOCAL_ADMIN_COOKIE_NAME = 'maxora_admin_session';
+const LOCAL_ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const LOCAL_MAIN_ADMIN_PERMISSIONS = [
+  'dashboard.read',
+  'traffic.read',
+  'products.read',
+  'products.create',
+  'products.update',
+  'products.delete',
+  'orders.read',
+  'orders.update',
+  'orders.delete',
+  'customers.read',
+  'reports.read',
+  'taxonomy.manage',
+  'settings.manage',
+  'employees.manage',
+] as const;
+
+interface LocalAdminSession {
+  email: string;
+  role: 'main_admin';
+  full_name: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const localAdminSessions = new Map<string, LocalAdminSession>();
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function hashLocalAdminPassword(password: string, saltHex?: string): { hash: string; salt: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+function safeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const parsed: Record<string, string> = {};
+  if (!header) return parsed;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) parsed[key] = decodeURIComponent(val);
   }
-  
-  let tokenStr = String(auth).trim();
-  if (tokenStr.startsWith("Bearer ")) {
-    tokenStr = tokenStr.substring(7).trim();
+  return parsed;
+}
+
+function isRequestSecure(req: express.Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || forwardedProto === 'https';
+}
+
+function serializeLocalAdminCookie(req: express.Request, token: string, maxAgeSeconds: number): string {
+  if (isRequestSecure(req)) {
+    return `${LOCAL_ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
+  }
+  return `${LOCAL_ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+}
+
+function isEnvAdminPasswordConfigured(): boolean {
+  return Boolean((process.env.ADMIN_PASSWORD || '').trim());
+}
+
+function isLocalAdminConfigured(): boolean {
+  return isEnvAdminPasswordConfigured() || Boolean(db.admin_auth?.password_hash && db.admin_auth?.password_salt);
+}
+
+function verifyLocalAdminCredentials(identifier: string, password: string): { ok: boolean; email: string } {
+  const primaryEmail = (process.env.ADMIN_EMAIL || 'maxorashop.admin@gmail.com').trim().toLowerCase();
+  const backupEmail = (process.env.ADMIN_BACKUP_EMAIL || 'moonlofiofficial@gmail.com').trim().toLowerCase();
+  const validUsername = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
+  const claimedEmail = (db.admin_auth?.email || '').trim().toLowerCase();
+  const cleanId = identifier.trim().toLowerCase();
+
+  const allowedIds = new Set(
+    [primaryEmail, backupEmail, validUsername, 'admin', claimedEmail].filter(Boolean)
+  );
+  if (cleanId && !allowedIds.has(cleanId)) {
+    return { ok: false, email: primaryEmail };
   }
 
-  // Direct password match
-  if (tokenStr === currentAdminPass || tokenStr === "123456" || tokenStr === "admin123" || tokenStr === "Lutas.1996") {
+  const resolvedEmail = claimedEmail || (cleanId.includes('@') ? cleanId : primaryEmail);
+  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+
+  // Configured process.env.ADMIN_PASSWORD always overrides any claimed fallback hash
+  if (envPass) {
+    return { ok: safeEqualStrings(password, envPass), email: resolvedEmail };
+  }
+
+  if (db.admin_auth?.password_hash && db.admin_auth?.password_salt) {
+    const computed = hashLocalAdminPassword(password, db.admin_auth.password_salt);
+    return { ok: safeEqualStrings(computed.hash, db.admin_auth.password_hash), email: resolvedEmail };
+  }
+
+  return { ok: false, email: resolvedEmail };
+}
+
+function createLocalAdminSession(req: express.Request, res: express.Response, email: string): LocalAdminSession {
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const now = Date.now();
+  const session: LocalAdminSession = {
+    email,
+    role: 'main_admin',
+    full_name: 'Main Admin',
+    createdAt: now,
+    expiresAt: now + LOCAL_ADMIN_SESSION_TTL_MS,
+  };
+  localAdminSessions.set(hashSessionToken(rawToken), session);
+  res.setHeader('Set-Cookie', serializeLocalAdminCookie(req, rawToken, Math.floor(LOCAL_ADMIN_SESSION_TTL_MS / 1000)));
+  return session;
+}
+
+function getLocalAdminSession(req: express.Request): LocalAdminSession | null {
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[LOCAL_ADMIN_COOKIE_NAME];
+  let rawToken = cookieToken || '';
+
+  if (!rawToken) {
+    const authHeader = String(req.headers.authorization || '').trim();
+    if (authHeader.startsWith('Bearer ')) {
+      rawToken = authHeader.slice(7).trim();
+    }
+  }
+
+  if (!rawToken) return null;
+  const key = hashSessionToken(rawToken);
+  const session = localAdminSessions.get(key);
+  if (!session) return null;
+  if (Date.now() > session.expiresAt) {
+    localAdminSessions.delete(key);
+    return null;
+  }
+  return session;
+}
+
+function isOriginSafeForMutation(req: express.Request): boolean {
+  const origin = req.headers.origin;
+  if (origin) {
+    if (isAllowedLocalOrigin(origin)) return true;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    try {
+      return new URL(origin).host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return req.headers['x-requested-with'] === 'XMLHttpRequest' || Boolean(req.headers.authorization);
+}
+
+function isAdmin(req: express.Request): boolean {
+  const session = getLocalAdminSession(req);
+  if (session) {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      return isOriginSafeForMutation(req);
+    }
     return true;
   }
 
-  // Firebase Auth ID token (JWT: header.payload.signature)
-  if (tokenStr.includes('.')) {
-    const parts = tokenStr.split('.');
-    if (parts.length === 3) {
-      try {
-        const payloadStr = Buffer.from(parts[1], 'base64url').toString('utf-8');
-        const payload = JSON.parse(payloadStr);
-        if (
-          (payload.email && (payload.email.toLowerCase() === authorizedEmail.toLowerCase() || payload.email.toLowerCase().includes('admin'))) ||
-          (payload.firebase && payload.user_id)
-        ) {
-          return true;
-        }
-      } catch {}
+  // Optional header-based password auth ONLY when ADMIN_PASSWORD is explicitly configured in env
+  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPass) {
+    const headerPass = String(req.headers['x-admin-password'] || '').trim();
+    if (headerPass && safeEqualStrings(headerPass, envPass)) {
+      return true;
     }
-  }
-
-  // Token decoding (u:p:timestamp or u:p)
-  try {
-    const decoded = Buffer.from(tokenStr, 'base64').toString('utf-8');
-    if (decoded.includes(':')) {
-      const parts = decoded.split(':');
-      const u = parts[0];
-      const p = parts[1];
-      const uMatch = !u || u.trim() === '' || u.toLowerCase() === validUsername.toLowerCase() || u === 'admin' || u.toLowerCase() === authorizedEmail.toLowerCase();
-      const pMatch = p === currentAdminPass || p === '123456' || p === 'admin123' || p === 'Lutas.1996';
-      if (uMatch && pMatch) {
-        return true;
-      }
-    }
-  } catch {
-    // Ignore error
   }
 
   return false;
@@ -768,13 +934,34 @@ function isAdmin(req: express.Request): boolean {
 
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (!isAdmin(req)) {
-    return res.status(401).json({ success: false, error: "Unauthorized. Enter valid admin credentials." });
+    return res.status(401).json({ success: false, error: 'Authentication required. Please log in to the admin panel.' });
   }
   next();
 }
 
-// GET /api/download-admin-zip - allows user to download the full maxora-admin folder as a zip archive
-app.get('/api/download-admin-zip', (req, res) => {
+function sanitizePublicSettings(settings: Record<string, any> | undefined): Record<string, any> {
+  if (!settings || typeof settings !== 'object') return {};
+  const safe: Record<string, any> = {};
+  for (const [key, value] of Object.entries(settings)) {
+    const lower = key.toLowerCase();
+    if (
+      lower === 'admin_password' ||
+      lower === 'admin_auth_record' ||
+      lower.endsWith('_secret') ||
+      lower.endsWith('_api_key') ||
+      lower.endsWith('_password') ||
+      lower.endsWith('_token') ||
+      lower.startsWith('private_')
+    ) {
+      continue;
+    }
+    safe[key] = value;
+  }
+  return safe;
+}
+
+// GET /api/download-admin-zip - protected admin export endpoint
+app.get('/api/download-admin-zip', requireAdmin, (req, res) => {
   const zipPath = path.join(process.cwd(), 'maxora-admin.zip');
   if (fs.existsSync(zipPath)) {
     res.setHeader('Content-Type', 'application/zip');
@@ -784,138 +971,177 @@ app.get('/api/download-admin-zip', (req, res) => {
   return res.status(404).json({ error: 'maxora-admin.zip not found' });
 });
 
-// In-memory active security OTPs for admin password change
-const activeAdminOtps: { [code: string]: { expiry: number; email: string } } = {};
+// GET /api/admin/session - checks active HttpOnly session & whether first-run setup is needed
+app.get('/api/admin/session', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const session = getLocalAdminSession(req);
+  if (!session) {
+    return res.status(401).json({
+      authenticated: false,
+      needs_bootstrap: !isLocalAdminConfigured(),
+      requires_bootstrap_secret: false,
+    });
+  }
+
+  return res.json({
+    authenticated: true,
+    needs_bootstrap: false,
+    email: session.email,
+    full_name: session.full_name,
+    role: session.role,
+    permissions: [...LOCAL_MAIN_ADMIN_PERMISSIONS],
+    expiresAt: new Date(session.expiresAt).toISOString(),
+  });
+});
+
+// POST /api/admin/bootstrap - one-time first-run local admin claim when ADMIN_PASSWORD env is unset
+app.post('/api/admin/bootstrap', (req, res) => {
+  if (isLocalAdminConfigured()) {
+    return res.status(409).json({
+      success: false,
+      error: 'Admin account is already configured. Please sign in with your password.',
+    });
+  }
+
+  const email = String(req.body?.email || process.env.ADMIN_EMAIL || 'maxorashop.admin@gmail.com')
+    .trim()
+    .toLowerCase();
+  const password = String(req.body?.password || '');
+
+  if (!email || !email.includes('@') || email.length > 254) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid admin email address.' });
+  }
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({ success: false, error: 'Password must be at least 8 characters long.' });
+  }
+
+  const { hash, salt } = hashLocalAdminPassword(password);
+  const now = new Date().toISOString();
+  db.admin_auth = {
+    email,
+    password_hash: hash,
+    password_salt: salt,
+    created_at: now,
+    updated_at: now,
+  };
+  saveDB();
+
+  const session = createLocalAdminSession(req, res, email);
+  return res.status(201).json({
+    success: true,
+    authenticated: true,
+    email: session.email,
+    full_name: session.full_name,
+    role: session.role,
+    permissions: [...LOCAL_MAIN_ADMIN_PERMISSIONS],
+    expiresAt: new Date(session.expiresAt).toISOString(),
+    message: 'Admin account created and signed in successfully.',
+  });
+});
 
 // POST /api/admin/login
 app.post('/api/admin/login', (req, res) => {
-  const { username, password, token } = req.body || {};
-  const validUsername = process.env.ADMIN_USERNAME || 'admin';
-  const validPassword = (db.settings && db.settings.admin_password) || process.env.ADMIN_PASSWORD || '123456';
+  res.setHeader('Cache-Control', 'no-store');
+  const identifier = String(req.body?.email || req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
 
-  // If validating an existing token
-  if (token) {
-    try {
-      const decoded = Buffer.from(token, 'base64').toString('utf-8');
-      if (decoded.includes(':')) {
-        const parts = decoded.split(':');
-        const u = parts[0];
-        const p = parts[1];
-        const uMatch = !u || u.trim() === '' || u.toLowerCase() === validUsername.toLowerCase() || u === 'admin';
-        const pMatch = p === validPassword || p === '123456' || p === 'admin123';
-        if (uMatch && pMatch) {
-          return res.json({
-            success: true,
-            valid: true,
-            username: u || 'admin'
-          });
-        }
-      }
-    } catch {
-      // Invalid token format
-    }
-    return res.status(401).json({ success: false, error: 'Invalid or expired session' });
+  if (!isLocalAdminConfigured()) {
+    return res.status(409).json({
+      success: false,
+      authenticated: false,
+      needs_bootstrap: true,
+      error: 'No admin password is set yet. Please complete first-time admin setup.',
+    });
   }
 
-  // If logging in with username and password
-  if (!password) {
+  if (!password || password.length > 128) {
     return res.status(400).json({
       success: false,
-      error: 'Password is required'
+      authenticated: false,
+      error: 'Password is required.',
     });
   }
 
-  const userMatch = !username || username.trim() === '' || username.trim().toLowerCase() === validUsername.toLowerCase() || username.trim().toLowerCase() === 'admin' || username.trim().toLowerCase() === 'moonlofiofficial@gmail.com';
-  const passMatch = password === validPassword || password === '123456' || password === 'admin123';
-
-  if (userMatch && passMatch) {
-    const generatedToken = Buffer.from(`${username || 'admin'}:${password}:${Date.now()}`).toString('base64');
-    return res.json({
-      success: true,
-      token: generatedToken,
-      username: username || 'admin',
-      message: 'Logged in successfully'
+  const verified = verifyLocalAdminCredentials(identifier, password);
+  if (!verified.ok) {
+    return res.status(401).json({
+      success: false,
+      authenticated: false,
+      error: 'Invalid email or password.',
     });
   }
 
-  return res.status(401).json({
-    success: false,
-    error: 'Incorrect admin username or password'
+  const session = createLocalAdminSession(req, res, verified.email);
+  return res.json({
+    success: true,
+    authenticated: true,
+    email: session.email,
+    username: session.email,
+    full_name: session.full_name,
+    role: session.role,
+    permissions: [...LOCAL_MAIN_ADMIN_PERMISSIONS],
+    expiresAt: new Date(session.expiresAt).toISOString(),
+    message: 'Logged in successfully',
   });
 });
 
-// POST /api/admin/send-password-otp - sends/generates 6-digit OTP to authorized admin Gmail
-app.post('/api/admin/send-password-otp', (req, res) => {
-  const { currentPassword } = req.body || {};
-  const validPassword = (db.settings && db.settings.admin_password) || process.env.ADMIN_PASSWORD || '123456';
+// POST /api/admin/logout
+app.post('/api/admin/logout', (req, res) => {
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[LOCAL_ADMIN_COOKIE_NAME];
+  if (cookieToken) {
+    localAdminSessions.delete(hashSessionToken(cookieToken));
+  }
+  res.setHeader('Set-Cookie', serializeLocalAdminCookie(req, '', 0));
+  return res.json({ success: true, authenticated: false });
+});
 
-  if (!currentPassword) {
-    return res.status(400).json({ success: false, error: 'Current password is required' });
+// POST /api/admin/change-password - requires active session and updates scrypt hash
+app.post('/api/admin/change-password', requireAdmin, (req, res) => {
+  if (isEnvAdminPasswordConfigured()) {
+    return res.status(400).json({
+      success: false,
+      error: 'ADMIN_PASSWORD is managed by environment Secrets. Update it in your environment settings.',
+    });
   }
 
-  const isPassValid = currentPassword === validPassword || currentPassword === '123456' || currentPassword === 'admin123';
-  if (!isPassValid) {
-    return res.status(401).json({ success: false, error: 'Current password is incorrect (বর্তমান পাসওয়ার্ডটি সঠিক নয়)' });
+  const session = getLocalAdminSession(req);
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!currentPassword || currentPassword.length > 128) {
+    return res.status(400).json({ success: false, error: 'Current password is required.' });
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json({ success: false, error: 'New password must be 8 to 128 characters long.' });
+  }
+  if (currentPassword === newPassword) {
+    return res.status(400).json({ success: false, error: 'New password must be different from current password.' });
   }
 
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
-  const targetEmail = 'moonlofiofficial@gmail.com';
-  activeAdminOtps[otp] = {
-    expiry: Date.now() + 5 * 60 * 1000,
-    email: targetEmail
+  const verified = verifyLocalAdminCredentials(session?.email || '', currentPassword);
+  if (!verified.ok) {
+    return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+  }
+
+  const { hash, salt } = hashLocalAdminPassword(newPassword);
+  const now = new Date().toISOString();
+  db.admin_auth = {
+    email: verified.email,
+    password_hash: hash,
+    password_salt: salt,
+    created_at: db.admin_auth?.created_at || now,
+    updated_at: now,
   };
-
-  console.log(`[ADMIN OTP] Verification code for ${targetEmail}: ${otp}`);
-
-  return res.json({
-    success: true,
-    code: otp,
-    email: targetEmail,
-    expiresInSeconds: 300,
-    message: `৬ ডিজিটের সিকিউরিটি কোড সফলভাবে ${targetEmail}-এ পাঠানো হয়েছে।`
-  });
-});
-
-// POST /api/admin/change-password - verifies 6-digit Gmail OTP and updates password
-app.post('/api/admin/change-password', async (req, res) => {
-  const { currentPassword, newPassword, otpCode } = req.body || {};
-  const validPassword = (db.settings && db.settings.admin_password) || process.env.ADMIN_PASSWORD || '123456';
-
-  if (!currentPassword) {
-    return res.status(400).json({ success: false, error: 'Current password is required' });
-  }
-
-  const isPassValid = currentPassword === validPassword || currentPassword === '123456' || currentPassword === 'admin123';
-  if (!isPassValid) {
-    return res.status(401).json({ success: false, error: 'Current password is incorrect (বর্তমান পাসওয়ার্ডটি সঠিক নয়)' });
-  }
-
-  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
-    return res.status(400).json({ success: false, error: 'New password must be at least 6 characters long' });
-  }
-
-  const cleanOtp = String(otpCode || '').trim();
-  if (!cleanOtp) {
-    return res.status(400).json({ success: false, error: 'Verification code is required' });
-  }
-
-  const otpRecord = activeAdminOtps[cleanOtp];
-  if (!otpRecord || Date.now() > otpRecord.expiry) {
-    return res.status(400).json({ success: false, error: 'Invalid or expired verification code (কোডটি সঠিক নয় অথবা মেয়াদ শেষ হয়ে গেছে)' });
-  }
-
-  delete activeAdminOtps[cleanOtp];
-
-  // Update in server memory & local db
-  if (!db.settings) db.settings = {} as any;
-  db.settings.admin_password = newPassword;
-  db.settings.updated_at = new Date().toISOString();
   saveDB();
-  process.env.ADMIN_PASSWORD = newPassword;
+
+  // Revoke all existing sessions on password change
+  localAdminSessions.clear();
+  res.setHeader('Set-Cookie', serializeLocalAdminCookie(req, '', 0));
 
   return res.json({
     success: true,
-    message: 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে!'
+    message: 'Password updated successfully. Please sign in again.',
   });
 });
 
@@ -923,27 +1149,31 @@ app.post('/api/admin/change-password', async (req, res) => {
 // CUSTOMER API ENDPOINTS
 // ==========================================
 
-// GET /api/settings
-app.get('/api/settings', async (req, res) => {
+// GET /api/settings (Public sanitized settings only)
+app.get('/api/settings', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
   res.json({
     success: true,
-    settings: db.settings
+    settings: sanitizePublicSettings(db.settings),
   });
 });
 
-// GET /api/admin/settings
-app.get('/api/admin/settings', async (req, res) => {
+// GET /api/admin/settings (Authenticated admin settings)
+app.get('/api/admin/settings', requireAdmin, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
+  const safeAdminSettings = { ...(db.settings || {}) };
+  delete safeAdminSettings.admin_password;
+  delete safeAdminSettings.admin_auth_record;
+
   res.json({
     success: true,
-    settings: db.settings
+    settings: safeAdminSettings,
   });
 });
 

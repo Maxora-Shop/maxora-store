@@ -1300,6 +1300,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     onConfirm: () => Promise<void> | void;
   } | null>(null);
 
+  const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  const [requiresBootstrapSecret, setRequiresBootstrapSecret] = useState(false);
+  const [bootstrapMode, setBootstrapMode] = useState(false);
+  const [bootstrapEmail, setBootstrapEmail] = useState('maxorashop.admin@gmail.com');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [bootstrapConfirmPassword, setBootstrapConfirmPassword] = useState('');
+
   // Restore authenticated D1 HttpOnly session on page load
   useEffect(() => {
     let cancelled = false;
@@ -1312,13 +1319,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           headers: { Accept: 'application/json' },
         });
 
+        const result = await response.json().catch(() => ({}));
+
         if (!response.ok) {
-          if (!cancelled) setIsAuthenticated(false);
+          if (!cancelled) {
+            setIsAuthenticated(false);
+            if (result?.needs_bootstrap === true) {
+              setNeedsBootstrap(true);
+              setRequiresBootstrapSecret(Boolean(result?.requires_bootstrap_secret));
+              setBootstrapMode(true);
+            }
+          }
           return;
         }
 
-        const result = await response.json();
         if (!cancelled && result?.authenticated === true) {
+          setNeedsBootstrap(false);
+          setBootstrapMode(false);
           const nextRole = result.role || 'employee_admin';
           const nextPermissions = Array.isArray(result.permissions) ? result.permissions : [];
           setIsAuthenticated(true);
@@ -1544,6 +1561,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
         },
         body: JSON.stringify({ email: loginEmail, password: p }),
       });
@@ -1552,10 +1570,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       if (!response.ok || result?.authenticated !== true) {
         setIsAuthenticated(false);
+        if (result?.needs_bootstrap === true) {
+          setNeedsBootstrap(true);
+          setBootstrapMode(true);
+          setAuthError('প্রথমবার অ্যাডমিন পাসওয়ার্ড সেট করা হয়নি। নিচে নতুন পাসওয়ার্ড সেট করুন।');
+          return;
+        }
+        if (response.status >= 520 && response.status <= 526) {
+          setAuthError(`API সার্ভার (${ADMIN_API_BASE || 'api.maxorabd.com'}) SSL/কানেকশন এরর (${response.status}) দিচ্ছে। Cloudflare Worker Custom Domain চেক করুন।`);
+          return;
+        }
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          setAuthError(`API সার্ভার সাময়িকভাবে বন্ধ আছে (${response.status})। কিছুক্ষণ পর আবার চেষ্টা করুন।`);
+          return;
+        }
         setAuthError(
           response.status === 429
-            ? 'Too many failed login attempts. Please wait and try again.'
-            : result?.error || 'Login failed. Please check your email and password.'
+            ? 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।'
+            : result?.error || 'ইমেইল বা পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।'
         );
         return;
       }
@@ -1576,6 +1608,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setAdminFullName(typeof result.full_name === 'string' ? result.full_name : '');
       setAdminRole(nextRole);
       setAdminPermissions(nextPermissions);
+      setNeedsBootstrap(false);
+      setBootstrapMode(false);
       setPassword('');
       setLoginSuccess(true);
 
@@ -1591,11 +1625,109 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }, 600);
     } catch (error: any) {
       setIsAuthenticated(false);
-      setAuthError(error?.message || 'Network error. Please try again.');
+      const rawMsg = String(error?.message || '');
+      if (rawMsg.toLowerCase().includes('fetch') || rawMsg.toLowerCase().includes('network')) {
+        setAuthError(
+          ADMIN_API_BASE
+            ? `API সার্ভার (${ADMIN_API_BASE})-এ কানেক্ট করা যাচ্ছে না। ডোমেইন SSL ও Worker ডিপ্লয়মেন্ট চেক করুন।`
+            : 'সার্ভারে কানেক্ট করা যাচ্ছে না। সার্ভার চালু আছে কিনা চেক করুন।'
+        );
+      } else {
+        setAuthError(rawMsg || 'নেটওয়ার্ক সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+      }
     } finally {
       setAuthLoading(false);
     }
   };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+
+    const setupEmail = bootstrapEmail.trim().toLowerCase();
+    const minLen = requiresBootstrapSecret ? 12 : 8;
+
+    if (!setupEmail || !setupEmail.includes('@')) {
+      setAuthError('সঠিক অ্যাডমিন ইমেইল দিন।');
+      return;
+    }
+
+    if (password.length < minLen) {
+      setAuthError(`পাসওয়ার্ড কমপক্ষে ${minLen} অক্ষরের হতে হবে।`);
+      return;
+    }
+    if (password !== bootstrapConfirmPassword) {
+      setAuthError('দুটি পাসওয়ার্ড মিলছে না।');
+      return;
+    }
+    if (requiresBootstrapSecret && !bootstrapSecret.trim()) {
+      setAuthError('Bootstrap Secret দিন (Cloudflare Worker-এ সেট করা)।');
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const response = await fetch(`${ADMIN_API_BASE}/api/admin/bootstrap`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          email: setupEmail,
+          password,
+          ...(requiresBootstrapSecret ? { bootstrapSecret: bootstrapSecret.trim() } : {}),
+        }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status >= 520 && response.status <= 526) {
+          setAuthError(`API সার্ভার (${ADMIN_API_BASE || 'api.maxorabd.com'}) SSL এরর (${response.status}) দিচ্ছে।`);
+        } else {
+          setAuthError(result?.error || 'অ্যাডমিন অ্যাকাউন্ট তৈরি করা যায়নি।');
+        }
+        return;
+      }
+
+      setBootstrapSecret('');
+      setBootstrapConfirmPassword('');
+      setNeedsBootstrap(false);
+      setBootstrapMode(false);
+
+      if (result?.authenticated === true) {
+        const nextRole = result.role || 'main_admin';
+        const nextPermissions = Array.isArray(result.permissions) ? result.permissions : [];
+        const landingTab = getDefaultAccessibleTab(nextRole, nextPermissions, currentTab);
+        sessionStorage.setItem('maxora_admin_session_auth', 'true');
+        sessionStorage.setItem('maxora_admin_username', result.email || setupEmail);
+        sessionStorage.setItem('maxora_admin_view_active', 'true');
+        setUsername(result.email || setupEmail);
+        setAdminFullName(typeof result.full_name === 'string' ? result.full_name : 'Main Admin');
+        setAdminRole(nextRole);
+        setAdminPermissions(nextPermissions);
+        setPassword('');
+        setLoginSuccess(true);
+        window.setTimeout(() => {
+          setIsAuthenticated(true);
+          setLoginSuccess(false);
+          if (landingTab) {
+            if (landingTab !== currentTab) setCurrentTab(landingTab);
+            loadTabData(landingTab, '', nextRole, nextPermissions);
+          }
+        }, 600);
+      } else {
+        await verifyAdminAuth(password, setupEmail);
+      }
+    } catch (error: any) {
+      setAuthError(error?.message || 'নেটওয়ার্ক সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     verifyAdminAuth(password, username);
@@ -1606,7 +1738,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await fetch(`${ADMIN_API_BASE}/api/admin/logout`, {
         method: 'POST',
         credentials: 'include',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
       });
     } catch (error) {
       console.warn('D1 admin logout request failed:', error);
@@ -3194,6 +3329,103 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 Login Successful
               </p>
             </div>
+          ) : bootstrapMode ? (
+            /* FIRST-RUN ADMIN SETUP / CLAIM FORM */
+            <form onSubmit={handleBootstrapSubmit} className="w-full flex flex-col items-center space-y-3.5 animate-fade-in">
+              <div className="text-center mb-1">
+                <h1 className="text-lg sm:text-xl font-black text-[#2d3748] tracking-[0.12em] uppercase select-none">
+                  ADMIN SETUP
+                </h1>
+                <p className="text-[11px] text-[#4a5568] font-medium mt-0.5">
+                  প্রথমবার অ্যাডমিন পাসওয়ার্ড সেট করুন
+                </p>
+              </div>
+
+              <div className="w-[240px] sm:w-[280px]">
+                <input
+                  type="email"
+                  value={bootstrapEmail}
+                  onChange={(e) => setBootstrapEmail(e.target.value)}
+                  placeholder="Admin Email"
+                  required
+                  className="w-full bg-[#e6ecf4] text-[#2d3748] font-bold rounded-full px-5 py-2.5 text-sm shadow-[inset_4px_4px_8px_#c5cdd8,inset_-4px_-4px_8px_#ffffff] border-none outline-none placeholder:text-[#94a3b8]"
+                />
+              </div>
+
+              {requiresBootstrapSecret && (
+                <div className="w-[240px] sm:w-[280px]">
+                  <input
+                    type="password"
+                    value={bootstrapSecret}
+                    onChange={(e) => setBootstrapSecret(e.target.value)}
+                    placeholder="Bootstrap Secret"
+                    required
+                    className="w-full bg-[#e6ecf4] text-[#2d3748] font-bold rounded-full px-5 py-2.5 text-sm shadow-[inset_4px_4px_8px_#c5cdd8,inset_-4px_-4px_8px_#ffffff] border-none outline-none placeholder:text-[#94a3b8]"
+                  />
+                </div>
+              )}
+
+              <div className="w-[240px] sm:w-[280px] relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={requiresBootstrapSecret ? 'New Password (12+ chars)' : 'New Password (8+ chars)'}
+                  required
+                  className="w-full bg-[#e6ecf4] text-[#2d3748] font-bold rounded-full pl-5 pr-10 py-2.5 text-sm shadow-[inset_4px_4px_8px_#c5cdd8,inset_-4px_-4px_8px_#ffffff] border-none outline-none placeholder:text-[#94a3b8]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#718096] hover:text-[#2d3748] transition-colors cursor-pointer p-1"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="w-[240px] sm:w-[280px]">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={bootstrapConfirmPassword}
+                  onChange={(e) => setBootstrapConfirmPassword(e.target.value)}
+                  placeholder="Confirm Password"
+                  required
+                  className="w-full bg-[#e6ecf4] text-[#2d3748] font-bold rounded-full px-5 py-2.5 text-sm shadow-[inset_4px_4px_8px_#c5cdd8,inset_-4px_-4px_8px_#ffffff] border-none outline-none placeholder:text-[#94a3b8]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-[240px] sm:w-[280px] py-2.5 rounded-full bg-[#e6ecf4] text-emerald-700 hover:text-emerald-800 font-bold text-sm sm:text-base shadow-[6px_6px_14px_#c2cad6,-6px_-6px_14px_#ffffff] hover:shadow-[3px_3px_8px_#c2cad6,-3px_-3px_8px_#ffffff] transition-all cursor-pointer flex items-center justify-center gap-2 select-none disabled:opacity-60"
+              >
+                {authLoading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin text-emerald-700" />
+                    <span className="text-sm font-semibold">Creating...</span>
+                  </>
+                ) : (
+                  <span>Create Admin &amp; Login</span>
+                )}
+              </button>
+
+              {authError && (
+                <div className="text-[11px] text-rose-600 font-semibold px-4 py-1.5 rounded-2xl bg-rose-50/90 border border-rose-200/80 max-w-[270px] text-center animate-in fade-in">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBootstrapMode(false);
+                  setAuthError('');
+                }}
+                className="text-[11px] font-semibold text-[#4a5568] hover:text-[#2d3748] underline cursor-pointer"
+              >
+                ইতিমধ্যে অ্যাকাউন্ট আছে? Sign In করুন
+              </button>
+            </form>
           ) : (
             /* IMAGE 1: NEUMORPHIC SIGN IN FORM */
             <form onSubmit={handleLoginSubmit} className="w-full flex flex-col items-center space-y-4 sm:space-y-4.5 animate-fade-in">
@@ -3249,9 +3481,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
 
               {authError && (
-                <div className="text-[11px] text-rose-600 font-semibold px-4 py-1 rounded-full bg-rose-50/90 border border-rose-200/80 max-w-[260px] text-center animate-in fade-in">
+                <div className="text-[11px] text-rose-600 font-semibold px-4 py-1.5 rounded-2xl bg-rose-50/90 border border-rose-200/80 max-w-[270px] text-center animate-in fade-in">
                   {authError}
                 </div>
+              )}
+
+              {needsBootstrap && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBootstrapMode(true);
+                    setAuthError('');
+                  }}
+                  className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 underline cursor-pointer"
+                >
+                  প্রথমবার অ্যাডমিন সেটআপ করুন
+                </button>
               )}
             </form>
           )}

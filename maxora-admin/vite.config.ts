@@ -9,7 +9,10 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8787',
+        target:
+          process.env.VITE_PROXY_TO_WRANGLER === 'true'
+            ? 'http://127.0.0.1:8787'
+            : process.env.VITE_DEV_API_TARGET || 'http://127.0.0.1:3000',
         changeOrigin: true,
       },
     },
